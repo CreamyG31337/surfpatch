@@ -15,6 +15,8 @@
   cfmap    CONFIG SCAN... --out DIR        cut/fill map sheets of scanned walls vs a design corridor (.rxl)
   volreport JOB.json [NAME...] [--out DIR] TIN-to-TIN volume report PDFs (summary, plan, cross-section)
   lazcheck LAZ --control CSV | --against LAZ2   drone/LiDAR vertical bias & tilt vs control or an earlier flight
+  seccheck CONFIG --out DIR                design TIN vs every section drawn on vector PDF sheets (full width);
+                                           exit 2 on FAIL. `seccheck --styles PDF` lists stroke styles.
 
 CSV arguments accept wildcards. Surfaces are read/written with rxlkit.landxml; every written TIN passes
 rxlkit.tin.quality_ok and an area check.
@@ -308,6 +310,25 @@ def cmd_volreport(a):
               f"max fill {r['max_fill']:.2f}  net {r['net']:.1f}{extra}")
 
 
+def cmd_seccheck(a):
+    from pathlib import Path
+    from . import seccheck
+    if a.styles:
+        for n, col, w in seccheck.stroke_styles(a.styles, page=a.page):
+            print(f"{n:7d}  color {col}  width {w}")
+        return
+    if not a.config or not a.out:
+        sys.exit("seccheck: give CONFIG and --out DIR (or --styles PDF)")
+    cfg = json.loads(Path(a.config).read_text())
+    if a.design:
+        cfg["design"] = os.path.abspath(a.design)
+    summary = seccheck.run(cfg, a.out, base=Path(a.config).resolve().parent, plots=not a.no_plots)
+    print(seccheck.format_summary(summary))
+    print(f"wrote {os.path.join(a.out, 'seccheck.json')}" + ("" if a.no_plots else " + section PNGs + seccheck.pdf"))
+    if not summary["passed"]:
+        sys.exit(2)
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -425,6 +446,15 @@ def main(argv=None):
     sp.add_argument("--max-bias", type=float, default=0.05, help="warning threshold for |median dz| (m)")
     sp.add_argument("--max-tilt", type=float, default=0.05, help="warning threshold for tilt (m per 100 m)")
     sp.add_argument("--order", default="PNEZD", help="column order for headerless control CSV")
+
+    sp = sub.add_parser("seccheck", help="check a design TIN against sections drawn on vector PDF sheets")
+    sp.set_defaults(fn=cmd_seccheck)
+    sp.add_argument("config", nargs="?", help="JSON config (see surfpatch.seccheck)")
+    sp.add_argument("--out", help="output folder")
+    sp.add_argument("--design", help="design LandXML (overrides the config)")
+    sp.add_argument("--no-plots", action="store_true")
+    sp.add_argument("--styles", metavar="PDF", help="list line stroke styles on a PDF page and exit")
+    sp.add_argument("--page", type=int, default=0)
 
     a = ap.parse_args(argv)
     try:

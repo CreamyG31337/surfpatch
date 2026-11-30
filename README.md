@@ -28,6 +28,9 @@ python -m surfpatch lazcheck FLIGHT.laz --control CTRL.csv [--radius 0.5] [--cla
                                                     vertical bias & planar tilt vs control (robust local plane per point)
 python -m surfpatch lazcheck NEW.laz --against OLD.laz [--cell 1]                 flight vs flight: lowest-per-cell difference,
                                                     tilt plane (real change dropped) and 100 m block medians
+python -m surfpatch seccheck CONFIG.json --out DIR [--design D.xml] [--no-plots]  design TIN vs every section drawn on vector
+                                                    PDF sheets, full width; exit code 2 on FAIL
+python -m surfpatch seccheck --styles SHEET.pdf [--page N]                      stroke colours/widths on a sheet (pick the line)
 ```
 
 - `cut --csv` removes the vertices that match a shot within 6 mm in 3D (`--tol`). The faces that used them are
@@ -71,6 +74,20 @@ python -m surfpatch lazcheck NEW.laz --against OLD.laz [--cell 1]               
     rebuild with `python -m sheetwrap build`) and `STEM C-F MAP - TB.pdf`.
   - **Config:** keys are listed in `surfpatch/cfmap.py`.
   - **Sign:** distances.csv `dist` is + for rock inside the design (cut). The sheet shows TBC's C (cut) / F (fill).
+- `seccheck` checks a design surface built from drawings against every cross-section drawn on the (CAD-plotted,
+  vector) PDF sheets. Use it before calling a surface "verified" or reporting volumes from it.
+  - **Reading a panel:** the panel is scaled from its own grid labels (offset row, elevation column) snapped to the
+    grid lines; both axes must agree, and match `scale` (1:N) within 0.5 % if given. Only strokes of the configured
+    colour/width are read (find them with `--styles`). They are chained outward from the lowest segment of the longest
+    connected run; gaps up to `max_gap` are bridged and reported, unconnected bits reported as strays, duplicates dropped.
+  - **Check:** the design is cut along the same section (station from the config, alignment from an .rxl) and every
+    drawn point's perpendicular distance to it is measured, per side. Drawn line with no design under it (more than
+    0.1 m horizontally from any design) is **uncovered**: the usual sign of a side or bench left out.
+  - **PASS** only if every side of every section is within `tolerance` and nothing is uncovered. Otherwise the
+    command prints FAIL and exits with code 2.
+  - **Outputs:** `seccheck.json`, `sections_drawn.json` (the extracted lines: reuse them to build the surface),
+    `section_NAME.png` per section (drawn line, design, optional ground and comparison surfaces) and `seccheck.pdf`.
+  - **Config:** keys and an example are in the `surfpatch/seccheck.py` docstring.
 - `volreport` builds 3-page TIN-to-TIN volume report PDFs from a JSON job file (depression reports or
   surface-to-surface reports along a RoadXML `.rxl` corridor):
   - **Page 1:** summary (stations, placement survey dates, bottom/top descriptions with `YY-DDD` converted to readable
