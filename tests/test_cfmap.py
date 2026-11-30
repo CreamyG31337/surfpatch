@@ -109,6 +109,24 @@ def test_label_grid(site, tmp_path):
     assert any("0.6 m GRID NODE" in e.get("label", "") for e in job["pages"][0]["legend"])
 
 
+def test_fade_overlap(site, tmp_path):
+    cfg, scan, _ = site
+    # Single-sheet wall: no overlap strips -> no matchline legend entry
+    cfmap.run(dict(cfg, engine="section", sheet_length=40), [scan], tmp_path / "single", build_sheet=False)
+    job1 = json.loads((tmp_path / "single" / "261113-TEST C-F MAP - sheet.json").read_text())
+    assert not any("MATCHLINE" in e.get("label", "") for e in job1["pages"][0]["legend"])
+    # Multi-sheet wall (20 m of scan split at 10 m): both sheets have overlap -> matchline legend entry
+    cfmap.run(dict(cfg, engine="section", sheet_length=10), [scan], tmp_path / "multi", build_sheet=False)
+    job2 = json.loads((tmp_path / "multi" / "261113-TEST C-F MAP - sheet.json").read_text())
+    assert len(job2["pages"]) == 4
+    assert all(any("MATCHLINE" in e.get("label", "") for e in p["legend"]) for p in job2["pages"])
+    # Opt-out via fade_overlap=False
+    cfmap.run(dict(cfg, engine="section", sheet_length=10, fade_overlap=False), [scan], tmp_path / "off",
+              build_sheet=False)
+    job3 = json.loads((tmp_path / "off" / "261113-TEST C-F MAP - sheet.json").read_text())
+    assert all(not any("MATCHLINE" in e.get("label", "") for e in p["legend"]) for p in job3["pages"])
+
+
 def test_windows_split_long_walls_on_round_stations():
     s = np.linspace(-63.4, 110.2, 500)
     w = cfmap.windows(s, 40, 10)

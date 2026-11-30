@@ -25,6 +25,7 @@ Config (JSON), all keys optional except "alignment":
                  else on a short leader, else omitted (biggest |C/F| first); "auto" label_cell then labels up to
                  label_all_max (600) points
   sheet_length   m of wall per sheet (default 40); longer walls get several sheets, on round stations
+  fade_overlap   dim/fade reference overlap strips outside a sheet's station window (default true)
   label_grid     m; label values interpolated at grid nodes this far apart (TBC labels a 0.6 m grid) instead of
                  at scan points; 0 = off (default)
   tcf_keep_top   true = keep the .tcf's last value as a break, coloured above with its colour (TBC's purple)
@@ -57,7 +58,7 @@ DAYLIGHT_LW, DAYLIGHT_C = 0.6, "#1e8c1e"                 # 0.00 line (design day
 DEFAULTS = {"wall_names": {"L": "LEFT", "R": "RIGHT"}, "tcf": None,
             "grid": {"major_sta": 10, "minor_sta": 5, "major_el": 10, "minor_el": 5},
             "max_edge": 3.0, "toe_margin": 0.3, "max_dist": 3.0, "thin_cell": "auto", "label_cell": "auto",
-            "sheet_length": 40.0,
+            "sheet_length": 40.0, "fade_overlap": True,
             "engine": "auto", "sheet": {}}
 
 
@@ -367,6 +368,14 @@ def map_page(pdf, design, s, Z, d, side, cfg, bands, window=None):
     toe_shown = bool(((toe > z0) & (toe < z1)).any())
     if toe_shown:
         ax.plot(ss, toe, color="saddlebrown", lw=1.2, ls="--", zorder=2)
+    fade_lo = bool(window and cfg.get("fade_overlap", True) and s.min() < wa - 1e-6)
+    fade_hi = bool(window and cfg.get("fade_overlap", True) and s.max() > wb + 1e-6)
+    if fade_lo:
+        ax.axvspan(s0, wa, facecolor="white", edgecolor="none", alpha=0.68, zorder=3.5)
+        ax.axvline(wa, color="0.3", lw=1.0, ls="--", zorder=3.6)
+    if fade_hi:
+        ax.axvspan(wb, s1, facecolor="white", edgecolor="none", alpha=0.68, zorder=3.5)
+        ax.axvline(wb, color="0.3", lw=1.0, ls="--", zorder=3.6)
     ax.set_xlim(s0, s1); ax.set_ylim(z0, z1)
     if side == "R":           # right wall seen from the channel: station increases to the left
         ax.invert_xaxis()
@@ -385,6 +394,7 @@ def map_page(pdf, design, s, Z, d, side, cfg, bands, window=None):
            "bands": [{"color": as_drawn(colours[i]), "text": f"{areas[i]:.1f} m2"} for i in reversed(keep)],
            "breaks": [f"{abs(levels[i]):.3f} {'C' if levels[i] < 0 else 'F'}" for i in reversed(keep) if i > keep[0]]}
     return {"bar": bar, "area": float(areas.sum()), "toe_shown": toe_shown,
+            "overlap_faded": fade_lo or fade_hi,
             "labels_all": not lab_cell and n_lab == n_cand, "labels": (n_lab, n_lead, n_cand),
             "label_grid": grid_step,
             "daylight": daylight,
@@ -445,6 +455,9 @@ def sheet_job(cfg, design, scan_names, pages, map_pdf, out_pdf, stem=""):
                        "; VALUES LEFT OFF WHERE THEY WOULD OVERLAP" if p.get("label_place") else ", ONE PER CELL")})]
         if info["toe_shown"]:
             legend.append({"kind": "line", "color": "#8b4513", "width": 1.2, "label": "DESIGN TOE (DASHED)"})
+        if info.get("overlap_faded"):
+            legend.append({"kind": "line", "color": "#4d4d4d", "width": 1.0,
+                           "label": "MATCHLINE (DASHED): FADED AREA SHOWN ON ADJACENT SHEET"})
         job["pages"].append({
             "source_page": i,
             "title": title.format(wall=p["wall"]) + f"\nSTA {rng}",
