@@ -22,6 +22,9 @@ def test_map_furniture_renders_cleanly(tmp_path):
     n_text = [t for t in nr.texts if t.get_text() == "N"][0]
     nx, ny = n_text.get_position()
     assert nx < -1.0 and abs(ny) < 1e-9
+    # transparent: no background disc (only the two ring circles)
+    nt = north_arrow(ax, size_in=0.6, corner="lower right", background_alpha=0.0)
+    assert sum(type(p).__name__ == "Circle" for p in nt.patches) == 2
     sb_len = scale_bar(ax, corner="lower left")
     assert sb_len > 0
 
