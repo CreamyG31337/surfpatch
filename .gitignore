@@ -5,6 +5,7 @@ CLAUDE.local.md
 # data and outputs
 *.npz
 *.png
+!docs/*.png
 *.laz
 *.las
 out/

@@ -15,7 +15,7 @@ dependencies = [
     "pillow",
     "pymupdf",
 ]
-license = { text = "MIT" }
+license = { text = "AGPL-3.0-or-later" }
 authors = [{ name = "Lance Colton" }]
 
 [project.optional-dependencies]

@@ -1,8 +1,14 @@
 # surfpatch
 
-Check and repair LandXML TIN surfaces built from survey data. Every surface it writes passes
-[rxlkit](../rxlkit)'s TIN checks (one winding, no zero-area faces, no duplicate XY, no edge on more than two
-faces) plus an area check. Faces outside the repaired area are kept exactly as they were.
+Check and repair LandXML TIN surfaces built from survey data, compute exact TBC-matched isopach volumes, generate 3-page TIN-to-TIN volume report PDFs, build cut/fill wall map sheets from laser scans, and verify design surfaces against drawn PDF cross-sections. Every surface it writes passes [rxlkit](../rxlkit)'s TIN checks (one winding, no zero-area faces, no duplicate XY, no edge on more than two faces) plus an area check. Faces outside the repaired area are kept exactly as they were.
+
+![Cut/fill map sheet of a synthetic rock channel wall](docs/cfmap_example.png)
+
+*`surfpatch cfmap` — unrolled rock-wall cut/fill map sheet against an `.rxl` design corridor, with TBC stepped bands, daylight line, scan-date divider, and title block (`sheetwrap`). Synthetic local-grid example.*
+
+![3-page TIN-to-TIN volume report](docs/volreport_example.png)
+
+*`surfpatch volreport` — 3-page TIN-to-TIN utility duct-bank volume report (summary + locator, fill-depth plan over orthophoto, true-scale cross-section with design conduits and volume deduction). Synthetic local-grid example.*
 
 ## Commands
 
@@ -245,4 +251,4 @@ to check as arguments.
 
 ## License
 
-MIT.
+GNU AGPL-3.0 (matching PyMuPDF). See [LICENSE](LICENSE).
