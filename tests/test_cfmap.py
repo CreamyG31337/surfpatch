@@ -127,6 +127,29 @@ def test_fade_overlap(site, tmp_path):
     assert all(not any("MATCHLINE" in e.get("label", "") for e in p["legend"]) for p in job3["pages"])
 
 
+def test_dividers(site, tmp_path):
+    cfg, scan, _ = site
+    # Side-filtered divider with station string + out-of-range divider
+    divs = [
+        {"station": "0+030", "before": "NEW SCAN", "after": "PRIOR SCAN", "side": "L"},
+        {"station": 80.0, "before": "A", "after": "B"},
+    ]
+    cfmap.run(dict(cfg, engine="section", sheet_length=40, dividers=divs), [scan], tmp_path / "d1", build_sheet=False)
+    job1 = json.loads((tmp_path / "d1" / "261113-TEST C-F MAP - sheet.json").read_text())
+    west_leg = [e.get("label", "") for e in job1["pages"][0]["legend"]]
+    east_leg = [e.get("label", "") for e in job1["pages"][1]["legend"]]
+    assert any("SCAN BOUNDARY (STA 0+030.00): NEW SCAN / PRIOR SCAN" == l for l in west_leg)
+    assert not any("0+080" in l for l in west_leg)
+    assert not any("SCAN BOUNDARY" in l for l in east_leg)
+
+    # Multi-sheet split: divider at 25.0 appears only on the 20..30 sheet for each wall, not 30..40
+    divs2 = [{"station": 25.0, "left": "SCAN A", "right": "SCAN B"}]
+    cfmap.run(dict(cfg, engine="section", sheet_length=10, dividers=divs2), [scan], tmp_path / "d2", build_sheet=False)
+    job2 = json.loads((tmp_path / "d2" / "261113-TEST C-F MAP - sheet.json").read_text())
+    has_div = [any("SCAN BOUNDARY" in e.get("label", "") for e in p["legend"]) for p in job2["pages"]]
+    assert has_div == [True, False, True, False]
+
+
 def test_windows_split_long_walls_on_round_stations():
     s = np.linspace(-63.4, 110.2, 500)
     w = cfmap.windows(s, 40, 10)

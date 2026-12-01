@@ -28,6 +28,9 @@ Config (JSON), all keys optional except "alignment":
   fade_overlap   dim/fade reference overlap strips outside a sheet's station window (default true)
   label_grid     m; label values interpolated at grid nodes this far apart (TBC labels a 0.6 m grid) instead of
                  at scan points; 0 = off (default)
+  dividers       list of vertical station dividing lines (e.g. scan-date seams): [{"station": 20.0 or "0+020",
+                 "before": "...", "after": "...", "side": "L"|"R", "color": "#0b4f9c", "label": "..."}]
+                 ("left"/"right" alias "before"/"after"; only drawn when strictly inside a sheet's window)
   tcf_keep_top   true = keep the .tcf's last value as a break, coloured above with its colour (TBC's purple)
   engine         "cloudcompare", "section" or "auto"
   sheet          sheetwrap job values (project, datum, drawn_by, logo, extends, sheet_size, ...); "title" may use
@@ -42,7 +45,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
-from rxlkit.stations import fmt_sta  # station text; cli imports it from here
+from rxlkit.stations import fmt_sta, parse_sta  # station text; cli imports fmt_sta from here
 
 from .labels import place_labels, text_size
 
@@ -55,10 +58,11 @@ GRID_MAJOR = dict(color="0.35", lw=0.7, label="#1f3b5a", size=10)
 GRID_MINOR = dict(color="0.7", lw=0.4, label="#5f7891", size=8)
 OUTLINE_LW, OUTLINE_C = 0.6, "#b0189a"
 DAYLIGHT_LW, DAYLIGHT_C = 0.6, "#1e8c1e"                 # 0.00 line (design daylights through the scan)
+DIVIDER_LW, DIVIDER_C = 1.4, "#0b4f9c"                   # vertical scan-boundary dividing line
 DEFAULTS = {"wall_names": {"L": "LEFT", "R": "RIGHT"}, "tcf": None,
             "grid": {"major_sta": 10, "minor_sta": 5, "major_el": 10, "minor_el": 5},
             "max_edge": 3.0, "toe_margin": 0.3, "max_dist": 3.0, "thin_cell": "auto", "label_cell": "auto",
-            "sheet_length": 40.0, "fade_overlap": True,
+            "sheet_length": 40.0, "fade_overlap": True, "dividers": [],
             "engine": "auto", "sheet": {}}
 
 
@@ -267,6 +271,42 @@ def _placed_labels(ax, s, Z, cf, idx, side, s0, s1, z0, z1, pt_per_m, halo, fs=6
     return len(placed), sum(p.leader is not None for p in placed), len(idx)
 
 
+def _draw_dividers(ax, cfg, side, wa, wb, s0, s1, z0, z1):
+    """Draw configured vertical station dividing lines (e.g. scan-date seams) falling inside (wa, wb).
+    Returns legend entries for the dividers drawn on this page."""
+    shown = []
+    gap = max(0.35, 0.012 * (s1 - s0))
+    y_banner = z1 - 0.03 * (z1 - z0)
+    inv = (side == "R")                                    # right wall: station increases to the left
+    for div in cfg.get("dividers") or []:
+        if div.get("side") and div["side"] != side:
+            continue
+        raw = div["station"]
+        sta = float(raw) if isinstance(raw, (int, float)) else parse_sta(str(raw))
+        if not (wa + 1e-6 < sta < wb - 1e-6):
+            continue
+        col = div.get("color", DIVIDER_C)
+        ax.axvline(sta, color=col, lw=DIVIDER_LW, ls=(0, (6, 2.5, 1.5, 2.5)), zorder=6)
+        before = div.get("before") or div.get("left") or ""
+        after = div.get("after") or div.get("right") or ""
+        if before:
+            ax.text(sta - gap, y_banner, f"{before} ->" if inv else f"<- {before}",
+                    color=col, fontsize=8.5, fontweight="bold",
+                    ha="left" if inv else "right", va="top", zorder=7,
+                    bbox=dict(boxstyle="round,pad=0.25", fc="white", ec=col, lw=0.8, alpha=0.92))
+        if after:
+            ax.text(sta + gap, y_banner, f"<- {after}" if inv else f"{after} ->",
+                    color="#334155", fontsize=8.5, fontweight="bold",
+                    ha="right" if inv else "left", va="top", zorder=7,
+                    bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#64748b", lw=0.8, alpha=0.92))
+        leg = div.get("label")
+        if not leg:
+            sides = " / ".join(t for t in (before, after) if t)
+            leg = f"SCAN BOUNDARY (STA {fmt_sta(sta)})" + (f": {sides}" if sides else "")
+        shown.append({"kind": "line", "color": col, "width": DIVIDER_LW, "label": leg})
+    return shown
+
+
 def map_page(pdf, design, s, Z, d, side, cfg, bands, window=None):
     """One unrolled wall view (VE 1.0) to `pdf`. `window` = (from, to) station: the view shows that range
     (points slightly beyond it keep the mesh continuous at the edges). Returns the legend bar and stats."""
@@ -376,6 +416,7 @@ def map_page(pdf, design, s, Z, d, side, cfg, bands, window=None):
     if fade_hi:
         ax.axvspan(wb, s1, facecolor="white", edgecolor="none", alpha=0.68, zorder=3.5)
         ax.axvline(wb, color="0.3", lw=1.0, ls="--", zorder=3.6)
+    dividers_shown = _draw_dividers(ax, cfg, side, wa, wb, s0, s1, z0, z1)
     ax.set_xlim(s0, s1); ax.set_ylim(z0, z1)
     if side == "R":           # right wall seen from the channel: station increases to the left
         ax.invert_xaxis()
@@ -395,6 +436,7 @@ def map_page(pdf, design, s, Z, d, side, cfg, bands, window=None):
            "breaks": [f"{abs(levels[i]):.3f} {'C' if levels[i] < 0 else 'F'}" for i in reversed(keep) if i > keep[0]]}
     return {"bar": bar, "area": float(areas.sum()), "toe_shown": toe_shown,
             "overlap_faded": fade_lo or fade_hi,
+            "dividers": dividers_shown,
             "labels_all": not lab_cell and n_lab == n_cand, "labels": (n_lab, n_lead, n_cand),
             "label_grid": grid_step,
             "daylight": daylight,
@@ -458,6 +500,8 @@ def sheet_job(cfg, design, scan_names, pages, map_pdf, out_pdf, stem=""):
         if info.get("overlap_faded"):
             legend.append({"kind": "line", "color": "#4d4d4d", "width": 1.0,
                            "label": "MATCHLINE (DASHED): FADED AREA SHOWN ON ADJACENT SHEET"})
+        for div_leg in info.get("dividers") or []:
+            legend.append(div_leg)
         job["pages"].append({
             "source_page": i,
             "title": title.format(wall=p["wall"]) + f"\nSTA {rng}",
