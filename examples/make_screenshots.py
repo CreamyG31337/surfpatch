@@ -337,9 +337,19 @@ def make_volreport_screenshot(tmp: Path, logo_svg: Path) -> Path:
     )
     cor = Corridor.load(rxl_path)
 
-    # Realistic synthetic aerial ortho covering the site
+    # Real public-domain USGS NAIP aerial ortho covering the site (dam, water, powerhouse, trees)
+    ortho_src = Path(__file__).with_name("demo_ortho_usgs_naip.jpg")
     ortho_path = work / "site_ortho_oct2026.jpg"
-    _make_realistic_ortho(ortho_path, cor, e0=1972.0, n_top=1084.0, w=560, h=960, px=0.10)
+    import shutil
+    shutil.copy2(ortho_src, ortho_path)
+    # Map 1200x900 NAIP image at 0.14 m/px (168 m x 126 m) so the duct bank runs along the
+    # shoreline/powerhouse/tree corridor near the center of the image (E 1918..2086, N 980..1106)
+    px = 0.14
+    e0_o, n_top_o = 1918.0, 1106.0
+    ortho_path.with_suffix(".jgw").write_text(
+        f"{px}\n0.0\n0.0\n{-px}\n{e0_o + px / 2}\n{n_top_o - px / 2}\n",
+        encoding="ascii",
+    )
 
     rng = np.random.default_rng(77)
 
