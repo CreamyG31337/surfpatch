@@ -4,26 +4,40 @@ import math
 import numpy as np
 
 
-def north_arrow(ax, size_in=0.8, corner="upper right", pad_in=0.08, label="GRID", color="#0f172a"):
+def north_arrow(ax, size_in=0.8, corner="upper right", pad_in=0.08, label="GRID", color="#0f172a",
+                rotation_deg=0.0):
     """Draw a survey-style grid north arrow (split head, double ring, 'N') in a corner of a plan view.
 
     Uses its own equal-aspect inset axes so the arrow is never stretched and renders as crisp vector
     graphics in PDF output. Call after setting axis limits and aspect ratio.
+    rotation_deg: for a rotated plan, the direction of north on the page, counter-clockwise from straight up
+    (e.g. a plan rotated by -60 deg so a channel runs left to right has north at -60). The 'N' and label stay upright.
     """
     from matplotlib import patheffects
     from matplotlib.patches import Circle, Polygon
 
+    rot = math.radians(rotation_deg)
+    c, s = math.cos(rot), math.sin(rot)
+
+    def R(p):
+        return (p[0] * c - p[1] * s, p[0] * s + p[1] * c)
+
     ax.apply_aspect()
     bb, (fw, fh) = ax.get_position(), ax.figure.get_size_inches()
     aw, ah = max(bb.width * fw, 1e-6), max(bb.height * fh, 1e-6)
-    w, h = size_in / aw, size_in * 1.25 / ah
+    hk = 1.25 if rotation_deg == 0 else 1.0
+    w, h = size_in / aw, size_in * hk / ah
     px, py = pad_in / aw, pad_in / ah
     x = 1.0 - w - px if "right" in corner else px
     y = 1.0 - h - py if "upper" in corner else py
 
     na = ax.inset_axes([x, y, w, h], zorder=20)
-    na.set_xlim(-1.0, 1.0)
-    na.set_ylim(-1.15, 1.35)
+    if rotation_deg == 0:
+        na.set_xlim(-1.0, 1.0)
+        na.set_ylim(-1.15, 1.35)
+    else:
+        na.set_xlim(-1.35, 1.35)
+        na.set_ylim(-1.35, 1.35)
     na.set_aspect("equal")
     na.axis("off")
     na.patch.set_alpha(0.0)
@@ -35,16 +49,17 @@ def north_arrow(ax, size_in=0.8, corner="upper right", pad_in=0.08, label="GRID"
     na.add_patch(Circle((0, 0), 0.62, facecolor="none", edgecolor=color, linewidth=1.1 * k))
     na.add_patch(Circle((0, 0), 0.54, facecolor="none", edgecolor=color, linewidth=0.5 * k))
     for a in (0.0, math.pi / 2.0, math.pi, 3.0 * math.pi / 2.0):
+        a += rot
         na.plot([0.62 * math.cos(a), 0.80 * math.cos(a)],
                 [0.62 * math.sin(a), 0.80 * math.sin(a)],
                 color=color, linewidth=1.0 * k, solid_capstyle="butt")
-    tip, notch, lb, rb = (0, 0.98), (0, -0.40), (-0.30, -0.78), (0.30, -0.78)
+    tip, notch, lb, rb = (R(p) for p in ((0, 0.98), (0, -0.40), (-0.30, -0.78), (0.30, -0.78)))
     na.add_patch(Polygon([tip, lb, notch], closed=True, facecolor=color, edgecolor=color, linewidth=0.9 * k))
     na.add_patch(Polygon([tip, notch, rb], closed=True, facecolor=white, edgecolor=color, linewidth=0.9 * k))
-    na.text(0, 1.18, "N", ha="center", va="center", fontsize=11 * k, fontweight="bold", color=color,
+    na.text(*R((0, 1.18)), "N", ha="center", va="center", fontsize=11 * k, fontweight="bold", color=color,
             path_effects=[patheffects.withStroke(linewidth=3.0 * k, foreground=white)])
     if label:
-        na.text(0, -1.02, label, ha="center", va="center", fontsize=5.0 * k, color=color)
+        na.text(*R((0, -1.02)), label, ha="center", va="center", fontsize=5.0 * k, color=color)
     return na
 
 

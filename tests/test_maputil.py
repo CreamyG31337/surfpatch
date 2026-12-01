@@ -17,6 +17,11 @@ def test_map_furniture_renders_cleanly(tmp_path):
     assert step in (10.0, 20.0, 25.0)
     na = north_arrow(ax, size_in=0.6, corner="upper right")
     assert na is not None
+    # rotated plan: the 'N' sits in the direction of north (here 90 deg CCW from up = page left)
+    nr = north_arrow(ax, size_in=0.6, corner="upper left", rotation_deg=90.0)
+    n_text = [t for t in nr.texts if t.get_text() == "N"][0]
+    nx, ny = n_text.get_position()
+    assert nx < -1.0 and abs(ny) < 1e-9
     sb_len = scale_bar(ax, corner="lower left")
     assert sb_len > 0
 
