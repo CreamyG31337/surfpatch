@@ -150,6 +150,54 @@ def test_dividers(site, tmp_path):
     assert has_div == [True, False, True, False]
 
 
+def test_regions(site, tmp_path):
+    cfg, scan, _ = site
+    box = lambda a, b: [[[a, 205], [b, 205], [b, 216], [a, 216]]]           # one polygon = [exterior, holes...]
+    regs = [{"side": "L", "label": "261129", "polygons": [box(20, 30)]},
+            {"side": "L", "label": "261203", "polygons": [box(30, 41)]},
+            {"side": "L", "label": "FAR", "polygons": [box(80, 90)]}]
+    cfmap.run(dict(cfg, engine="section", sheet_length=10, regions=regs, region_legend="SCAN AREAS"), [scan],
+              tmp_path / "r", build_sheet=False)
+    job = json.loads((tmp_path / "r" / "261113-TEST C-F MAP - sheet.json").read_text())
+    has = [any(e.get("label") == "SCAN AREAS" for e in p["legend"]) for p in job["pages"]]
+    assert has == [True, True, False, False]                  # west wall only, both sheets; region at 80 m unused
+
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots()
+    leg = cfmap._draw_regions(ax, dict(regions=regs), "L", 20, 30)
+    assert [t.get_text() for t in ax.texts] == ["261129"]     # 261203 only touches the window edge
+    assert len(leg) == 1 and len(ax.lines) == 2
+    plt.close(fig)
+
+
+def test_above_top_hatched_not_mapped(site, tmp_path):
+    cfg, scan, _ = site
+    rows = list(csv.reader(open(scan)))
+    for k, sta in enumerate((24.0, 25.0, 26.0)):                       # 1-3 m above the 235 wall top, left wall
+        e, n, z = wall_point(sta, TOP + 1 + k, "L", 0.0)
+        rows.append((f"UP{k}", n, e, z, "SCAN"))
+    up = tmp_path / "261114-UP.csv"
+    with open(up, "w", newline="") as fh:
+        csv.writer(fh).writerows(rows)
+    r0 = cfmap.run(dict(cfg, engine="section"), [up], tmp_path / "off", build_sheet=False)
+    assert r0["above_top"] == 0                                         # default: off, everything mapped
+    r = cfmap.run(dict(cfg, engine="section", above_top_margin=0.2), [up], tmp_path / "on", build_sheet=False)
+    assert r["above_top"] == 3 and r["used"] == r0["used"] - 3
+    d = read_dist(tmp_path / "on" / "261114-UP distances.csv")
+    assert all(d[f"UP{k}"]["used"] == "0" and d[f"UP{k}"]["note"] == "ABOVE DESIGN WALL TOP" for k in range(3))
+    job = json.loads((tmp_path / "on" / "261114-UP C-F MAP - sheet.json").read_text())
+    assert [any(e.get("kind") == "hatch" for e in p["legend"]) for p in job["pages"]] == [True, False]
+
+    class D:                                                            # flat wall top at 235
+        wall_line = staticmethod(lambda x, side: (0, 200, 0, TOP))
+    (xs, top, upz), = cfmap.above_top_areas(D, "L", np.array([24.0, 25.0, 26.0]), np.array([236.0, 237.0, 238.0]),
+                                             3.0)
+    assert xs[0] == 23.75 and xs[-1] == 26.25 and np.all(top == TOP) and upz.max() == 238.0
+    assert len(cfmap.above_top_areas(D, "L", np.array([10.0, 20.0]), np.array([236.0, 236.0]), 3.0)) == 2
+
+
 def test_windows_split_long_walls_on_round_stations():
     s = np.linspace(-63.4, 110.2, 500)
     w = cfmap.windows(s, 40, 10)

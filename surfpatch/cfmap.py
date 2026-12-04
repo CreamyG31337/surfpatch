@@ -31,6 +31,15 @@ Config (JSON), all keys optional except "alignment":
   dividers       list of vertical station dividing lines (e.g. scan-date seams): [{"station": 20.0 or "0+020",
                  "before": "...", "after": "...", "side": "L"|"R", "color": "#0b4f9c", "label": "..."}]
                  ("left"/"right" alias "before"/"after"; only drawn when strictly inside a sheet's window)
+  regions        outlined, labelled areas of the unrolled view (e.g. which scan governs where, when several
+                 scans are stacked): [{"side": "L"|"R", "label": "261129", "polygons": [[[sta, el], ...] exterior,
+                 [[sta, el], ...] hole, ...], ...]}]; region_legend = its legend text, region_label_min_area =
+                 m2 of a region needed inside a sheet's window for a label (default 2)
+  above_top_margin  m; points higher than the design wall top + this are not mapped (there is no wall design to
+                 measure them to; the nearest face would be the wall's top edge, a false fill). Their area is hatched
+                 "ABOVE DESIGN WALL TOP" and they are noted in distances.csv. Default None = off (all mapped).
+                 above_top_legend / above_top_text: legend line / in-map label of that hatch (e.g. to name the
+                 design that applies above the wall top)
   tcf_keep_top   true = keep the .tcf's last value as a break, coloured above with its colour (TBC's purple)
   engine         "cloudcompare", "section" or "auto"
   sheet          sheetwrap job values (project, datum, drawn_by, logo, extends, sheet_size, ...); "title" may use
@@ -59,10 +68,13 @@ GRID_MINOR = dict(color="0.7", lw=0.4, label="#5f7891", size=8)
 OUTLINE_LW, OUTLINE_C = 0.6, "#b0189a"
 DAYLIGHT_LW, DAYLIGHT_C = 0.6, "#1e8c1e"                 # 0.00 line (design daylights through the scan)
 DIVIDER_LW, DIVIDER_C = 1.4, "#0b4f9c"                   # vertical scan-boundary dividing line
+REGION_LW, REGION_C = 1.1, "#111827"                     # outlined regions (e.g. scan-date areas)
+ABOVE_C = "#4b5563"                                      # hatch: scan above the design wall top (no design)
+ABOVE_LABEL = "ABOVE DESIGN WALL TOP: NO DESIGN, NOT MAPPED"
 DEFAULTS = {"wall_names": {"L": "LEFT", "R": "RIGHT"}, "tcf": None,
             "grid": {"major_sta": 10, "minor_sta": 5, "major_el": 10, "minor_el": 5},
             "max_edge": 3.0, "toe_margin": 0.3, "max_dist": 3.0, "thin_cell": "auto", "label_cell": "auto",
-            "sheet_length": 40.0, "fade_overlap": True, "dividers": [],
+            "sheet_length": 40.0, "fade_overlap": True, "dividers": [], "above_top_margin": None,
             "engine": "auto", "sheet": {}}
 
 
@@ -307,9 +319,83 @@ def _draw_dividers(ax, cfg, side, wa, wb, s0, s1, z0, z1):
     return shown
 
 
-def map_page(pdf, design, s, Z, d, side, cfg, bands, window=None):
+def _draw_regions(ax, cfg, side, wa, wb):
+    """Draw the configured outlined regions (cfg["regions"]) of this wall that reach into (wa, wb), each labelled
+    once per part with enough area inside the window. Returns the legend entries (one, or none)."""
+    from shapely.geometry import Polygon, box
+    win = box(wa, -1e5, wb, 1e5)
+    min_area = float(cfg.get("region_label_min_area", 2.0))
+    drawn = False
+    for r in cfg.get("regions") or []:
+        if r.get("side") and r["side"] != side:
+            continue
+        for rings in r.get("polygons") or []:
+            g = Polygon(rings[0], rings[1:])
+            g = g if g.is_valid else g.buffer(0)
+            if g.is_empty or not g.intersects(win):
+                continue
+            drawn = True
+            for ring in rings:
+                c = np.asarray(ring, float)
+                c = np.vstack([c, c[:1]])
+                ax.plot(c[:, 0], c[:, 1], color=REGION_C, lw=REGION_LW, ls=(0, (5, 2)), zorder=6)
+            if not r.get("label"):
+                continue
+            vis = g.intersection(win)
+            parts = [p for p in getattr(vis, "geoms", [vis]) if p.geom_type == "Polygon" and p.area >= min_area]
+            for p in parts:
+                q = p.representative_point()
+                ax.text(q.x, q.y, r["label"], color=REGION_C, fontsize=7.5, fontweight="bold", ha="center",
+                        va="center", zorder=7, clip_on=True,
+                        bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=REGION_C, lw=0.6, alpha=0.9))
+    if not drawn:
+        return []
+    return [{"kind": "line", "color": REGION_C, "width": REGION_LW,
+             "label": cfg.get("region_legend") or "OUTLINED AREAS (SEE LABELS)"}]
+
+
+def above_top_areas(design, side, sa, za, max_edge, min_height=0.3):
+    """Plan-free outline of the scan above the design wall top: per run of points (station gaps <= max_edge), the
+    band from the design top line up to the points' upper envelope. Returns [(stations, top z, upper z)]."""
+    if not len(sa):
+        return []
+    o = np.argsort(sa)
+    sa, za = np.asarray(sa)[o], np.asarray(za)[o]
+    out = []
+    for r in np.split(np.arange(len(sa)), np.flatnonzero(np.diff(sa) > max_edge) + 1):
+        a, b = sa[r].min() - 0.25, sa[r].max() + 0.25
+        xs = np.linspace(a, b, max(2, int(np.ceil((b - a) / 0.25)) + 1))
+        top = np.array([design.wall_line(x, side)[3] for x in xs])
+        up = np.array([za[r][np.abs(sa[r] - x) <= max_edge / 2].max(initial=-np.inf) for x in xs])
+        out.append((xs, top, np.maximum(up, top + min_height)))
+    return out
+
+
+def _draw_above_top(ax, design, side, sa, za, cfg):
+    """Hatch the scan area above the design wall top (points not mapped) and draw the top line there."""
+    import matplotlib as mpl
+    areas = above_top_areas(design, side, sa, za, cfg["max_edge"])
+    if not areas:
+        return None
+    with mpl.rc_context({"hatch.color": ABOVE_C, "hatch.linewidth": 0.6}):
+        for xs, top, up in areas:
+            ax.fill(np.r_[xs, xs[::-1]], np.r_[top, up[::-1]], facecolor="white", edgecolor=ABOVE_C, hatch="////",
+                    lw=0.8, alpha=0.9, zorder=3.4)
+            ax.plot(xs, top, color="saddlebrown", lw=1.2, ls="--", zorder=3.5)
+    xs, top, up = max(areas, key=lambda t: float(np.sum(t[2] - t[1]) * (t[0][1] - t[0][0])))
+    k = int(np.argmax(up - top))
+    if up[k] - top[k] > 1.2:
+        ax.text(xs[k], (up[k] + top[k]) / 2, cfg.get("above_top_text") or "ABOVE DESIGN\nWALL TOP\n(NO DESIGN)",
+                fontsize=7, fontweight="bold",
+                color=ABOVE_C, ha="center", va="center", zorder=7, clip_on=True,
+                bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=ABOVE_C, lw=0.6))
+    return {"kind": "hatch", "color": ABOVE_C, "label": cfg.get("above_top_legend") or ABOVE_LABEL}
+
+
+def map_page(pdf, design, s, Z, d, side, cfg, bands, window=None, above=None):
     """One unrolled wall view (VE 1.0) to `pdf`. `window` = (from, to) station: the view shows that range
-    (points slightly beyond it keep the mesh continuous at the edges). Returns the legend bar and stats."""
+    (points slightly beyond it keep the mesh continuous at the edges). `above` = (stations, z) of scan points above
+    the design wall top (hatched, not mapped). Returns the legend bar and stats."""
     import matplotlib.patheffects as pe
     import matplotlib.pyplot as plt
     cf = -d                                           # TBC sign: negative = cut
@@ -320,7 +406,9 @@ def map_page(pdf, design, s, Z, d, side, cfg, bands, window=None):
     wa, wb = window if window else (s.min(), s.max())
     vis = (s >= wa) & (s <= wb)
     s0, s1 = max(s.min(), wa) - pad, min(s.max(), wb) + pad
-    Zv = Z[vis]
+    sa, za = (np.asarray(above[0]), np.asarray(above[1])) if above is not None else (np.zeros(0), np.zeros(0))
+    av = (sa >= wa) & (sa <= wb)
+    Zv = np.r_[Z[vis], za[av]]
     major_el = _levels(g["major_el"], Z.min() - 20, Z.max() + 20)
     minor_el = [z for z in _levels(g["minor_el"], Z.min() - 20, Z.max() + 20) if min(
         [abs(z - m) for m in major_el] or [1]) > 1e-6]
@@ -417,6 +505,8 @@ def map_page(pdf, design, s, Z, d, side, cfg, bands, window=None):
         ax.axvspan(wb, s1, facecolor="white", edgecolor="none", alpha=0.68, zorder=3.5)
         ax.axvline(wb, color="0.3", lw=1.0, ls="--", zorder=3.6)
     dividers_shown = _draw_dividers(ax, cfg, side, wa, wb, s0, s1, z0, z1)
+    regions_shown = _draw_regions(ax, cfg, side, wa, wb)
+    above_shown = _draw_above_top(ax, design, side, sa, za, cfg) if av.any() else None
     ax.set_xlim(s0, s1); ax.set_ylim(z0, z1)
     if side == "R":           # right wall seen from the channel: station increases to the left
         ax.invert_xaxis()
@@ -436,7 +526,8 @@ def map_page(pdf, design, s, Z, d, side, cfg, bands, window=None):
            "breaks": [f"{abs(levels[i]):.3f} {'C' if levels[i] < 0 else 'F'}" for i in reversed(keep) if i > keep[0]]}
     return {"bar": bar, "area": float(areas.sum()), "toe_shown": toe_shown,
             "overlap_faded": fade_lo or fade_hi,
-            "dividers": dividers_shown,
+            "dividers": dividers_shown + regions_shown + ([above_shown] if above_shown else []),
+            "above_top": int(av.sum()),
             "labels_all": not lab_cell and n_lab == n_cand, "labels": (n_lab, n_lead, n_cand),
             "label_grid": grid_step,
             "daylight": daylight,
@@ -575,6 +666,11 @@ def run(cfg, scans, out_dir, name=None, order="PNEZD", download=False, build_she
     ok = (s > lo) & (s < hi) & np.isin(side, list(design.walls))
     toe = np.array([design.wall_line(s[i], side[i])[1] if ok[i] else np.inf for i in range(len(s))])
     ok &= P[:, 2] >= toe + cfg["toe_margin"]
+    above = np.zeros(len(P), bool)
+    if cfg.get("above_top_margin") is not None:      # no wall design up there: hatch instead of a false fill
+        top = np.array([design.wall_line(s[i], side[i])[3] if ok[i] else np.inf for i in range(len(s))])
+        above = ok & (P[:, 2] > top + float(cfg["above_top_margin"]))
+        ok &= ~above
 
     engine = cfg["engine"]
     if engine == "auto":
@@ -595,11 +691,12 @@ def run(cfg, scans, out_dir, name=None, order="PNEZD", download=False, build_she
     stem = name or Path(scans[0]).stem
     with open(out / f"{stem} distances.csv", "w", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["P", "E", "N", "Z", "station", "offset", "used", "dist", "dist_section"])
+        w.writerow(["P", "E", "N", "Z", "station", "offset", "used", "dist", "dist_section", "note"])
         for i in range(len(P)):
             w.writerow([names[i] if i < len(names) else "", *np.round(P[i], 3), round(s[i], 3), round(o[i], 3),
                         int(ok[i]), "" if np.isnan(d[i]) else round(d[i], 3),
-                        "" if np.isnan(d_sec[i]) else round(d_sec[i], 3)])
+                        "" if np.isnan(d_sec[i]) else round(d_sec[i], 3),
+                        "ABOVE DESIGN WALL TOP" if above[i] else ""])
 
     bands = read_tcf(cfg["tcf"], cfg.get("tcf_keep_top", False)) if cfg.get("tcf") else DEFAULT_BANDS
     map_pdf = out / f"{stem} C-F MAP - views.pdf"
@@ -620,7 +717,9 @@ def run(cfg, scans, out_dir, name=None, order="PNEZD", download=False, build_she
                 kin = k & (s >= wa) & (s <= wb)
                 if near.sum() < 3 or kin.sum() < 1:
                     continue
-                info = map_page(pdf, design, ss[near], zz[near], dd[near], sd, cfg, bands, window=(wa, wb))
+                ka = above & (side == sd) & (s >= wa - 2 * cfg["max_edge"]) & (s <= wb + 2 * cfg["max_edge"])
+                info = map_page(pdf, design, ss[near], zz[near], dd[near], sd, cfg, bands, window=(wa, wb),
+                                above=(s[ka], P[ka, 2]))
                 nl, nld, nc = info["labels"]
                 if nc:
                     print(f"  labels {fmt_sta(wa)}..{fmt_sta(wb)}: {nl} of {nc} placed ({nld} on leaders)")
@@ -641,7 +740,8 @@ def run(cfg, scans, out_dir, name=None, order="PNEZD", download=False, build_she
         built = r.returncode == 0
         if not built:
             print(f"sheetwrap did not build the sheet: {(r.stderr or r.stdout).strip()[-400:]}")
-    return {"engine": engine, "points": len(P), "used": int(ok.sum()), "check_max_diff": check,
+    return {"engine": engine, "points": len(P), "used": int(ok.sum()), "above_top": int(above.sum()),
+            "check_max_diff": check,
             "views": map_pdf, "job": job_path, "sheet": out_pdf if built else None,
             "walls": [{k: v for k, v in p.items() if k != "info"} | {"area": p["info"]["area"],
                                                                      "bands": p["info"]["bands"]} for p in pages]}
