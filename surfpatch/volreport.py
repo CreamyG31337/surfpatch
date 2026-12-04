@@ -302,7 +302,7 @@ def _draw_locator(fig, rect, boundary, corridor, ortho_loader, step=50.0):
     ax.set_aspect("equal")
     ax.set_xticks([])
     ax.set_yticks([])
-    maputil.north_arrow(ax, size_in=0.55, corner="upper right", label="")
+    maputil.north_arrow(ax, size_in=0.55, corner="upper right", label="", background_alpha=0.0)
 
 
 def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date=None,
@@ -330,6 +330,7 @@ def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date
     tc = ax.tripcolor(tb, thick, shading="gouraud", cmap="jet", alpha=0.75, vmin=0)
     ax.triplot(tb, lw=0.3, color="k", alpha=0.4)
     ax.plot(np.r_[boundary[:, 0], boundary[0, 0]] - ce, np.r_[boundary[:, 1], boundary[0, 1]] - cn, "r-", lw=1)
+    ax.plot(Pt[:, 1] - ce, Pt[:, 0] - cn, "o", ms=3.2, mfc="white", mec="black", mew=0.65, zorder=6)
 
     sa = corridor.alignment.station_offset(boundary[:, 1], boundary[:, 0])[0]
     for s in np.arange(np.ceil(sa.min() / plan_step) * plan_step, sa.max() + 1e-6, plan_step):
@@ -352,7 +353,7 @@ def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date
     ax.set_xticks([])
     ax.set_yticks([])
     maputil.scale_bar(ax, corner="lower left")          # nice length (~1/5 of the view), not a fixed 5 m
-    maputil.north_arrow(ax, size_in=0.6, corner="upper right", label="")
+    maputil.north_arrow(ax, size_in=0.6, corner="upper right", label="", background_alpha=0.0)
     cax = fig.add_axes([0.25, 0.14, 0.5, 0.015])
     fig.colorbar(tc, cax=cax, orientation="horizontal", label="Fill depth (m)")
     if ortho_date:
@@ -575,7 +576,8 @@ def build_report(job, rep, corridor, out_dir, field=None, ortho_loader=None, sur
         if sources.get("top"):
             top_files = field.files_used(sources["top"], s_min, s_max, corridor)
         if sources.get("bottom"):
-            bot_files = field.files_used(sources["bottom"], s_min, s_max, corridor)
+            bot_files = sorted(field.files_used(sources["bottom"], s_min, s_max, corridor),
+                               key=lambda x: (x[1], x[0]), reverse=True)
     dates = sorted({d for _, d in top_files})
     if dates:
         lines.insert(1, ("Placement surveyed", " and ".join(fielddata.nice_date(d) for d in dates)))
