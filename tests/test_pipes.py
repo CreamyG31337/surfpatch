@@ -132,3 +132,26 @@ def test_long_pipe_dxf_mesh_splits_under_r12_limit(tmp_path):
     # group 71 = vertex count, 72 = face count; each must fit a signed 16-bit int in R12
     assert all(m.dxf.m_count <= 32767 and m.dxf.n_count <= 32767 for m in meshes)
     assert sum(m.dxf.m_count for m in meshes) == (n + 1) * 16  # one shared ring at the split
+
+
+def test_vertical_riser_sweep_has_zero_twist():
+    # Horizontal pipe heading at an arbitrary azimuth (37 deg) into a 90 deg vertical sweep + straight riser
+    az = np.radians(37.0)
+    uN, uE = np.cos(az), np.sin(az)
+    R = 0.60
+    ang = np.linspace(0.0, np.pi / 2.0, 9)
+    arc = np.column_stack([
+        1002.0 * uN + R * np.sin(ang) * uN,
+        2002.0 + R * np.sin(ang) * uE,
+        100.0 + R * (1.0 - np.cos(ang)),
+    ])
+    cl = np.vstack([
+        [[1000.0 * uN, 2002.0 - 2.0 * uE, 100.0]],
+        arc,
+        [[arc[-1, 0], arc[-1, 1], arc[-1, 2] + 0.50]],
+    ])
+    sw = sweep_pipe(cl, diameter=0.1143, n_circ=16, n_rails=8)
+    # Top of elbow (ring -2) to top of vertical riser (ring -1) must advance purely in +Z with zero XY twist
+    diff_xy = sw["rings"][-1, :, :2] - sw["rings"][-2, :, :2]
+    assert np.max(np.abs(diff_xy)) == pytest.approx(0.0, abs=1e-9)
+

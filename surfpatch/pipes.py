@@ -108,19 +108,41 @@ def _station_frames(cl):
 
     n_vecs = np.empty_like(cl)
     b_vecs = np.empty_like(cl)
+
+    # Pre-compute horizontal right-normal wherever tangent has a horizontal component
+    horiz_n = [None] * n
+    for i, t in enumerate(tangents):
+        uN, uE = float(t[0]), float(t[1])
+        h_norm = math.hypot(uN, uE)
+        if h_norm > 1e-9:
+            horiz_n[i] = np.array([-uE / h_norm, uN / h_norm, 0.0], dtype=float)
+
     for i, t in enumerate(tangents):
         uN, uE, uZ = float(t[0]), float(t[1]), float(t[2])
         h_norm = math.hypot(uN, uE)
         if h_norm > 1e-9:
             # Horizontal unit vector pointing right of heading (N, E): (-uE, +uN, 0) / h_norm
-            n_vec = np.array([-uE / h_norm, uN / h_norm, 0.0], dtype=float)
+            n_vec = horiz_n[i]
             # Upward normal perpendicular to tangent and n_vec
             b_vec = np.array([-uZ * uN / h_norm, -uZ * uE / h_norm, h_norm], dtype=float)
             b_vec /= np.linalg.norm(b_vec)
         else:
-            # Vertical riser: fix n_vec East, b_vec North
-            n_vec = np.array([0.0, 1.0, 0.0], dtype=float)
-            b_vec = np.array([1.0, 0.0, 0.0], dtype=float)
+            # Vertical riser: preserve the adjacent non-vertical station's right-normal so a
+            # horizontal-to-vertical 90 deg sweep transitions with zero twist (exact limit t x n_vec).
+            n_vec = None
+            for j in range(i - 1, -1, -1):
+                if horiz_n[j] is not None:
+                    n_vec = horiz_n[j]
+                    break
+            if n_vec is None:
+                for j in range(i + 1, n):
+                    if horiz_n[j] is not None:
+                        n_vec = horiz_n[j]
+                        break
+            if n_vec is None:
+                n_vec = np.array([0.0, 1.0, 0.0], dtype=float)
+            b_vec = np.cross(t, n_vec)
+            b_vec /= np.linalg.norm(b_vec)
         n_vecs[i] = n_vec
         b_vecs[i] = b_vec
     return n_vecs, b_vecs, tangents, seg_u
