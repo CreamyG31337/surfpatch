@@ -323,6 +323,10 @@ def _draw_change_map(ax, w, res, cfg):
                   rasterized=True)
     if (code == 5).any():
         ax.contourf(X, Y, (code == 5).astype(float), levels=[0.5, 1.5], colors="none", hatches=["////"], zorder=2)
+    # where this scan's C-F sheet is red (cut > proud): solid red outline, so the red tile can be found on the map
+    red_now = w["inside"] & (np.nan_to_num(w["new"], nan=-9.0) > res["proud"])
+    if red_now.any():
+        ax.contour(X, Y, red_now.astype(float), levels=[0.5], colors="#d83f3f", linewidths=1.6, zorder=6)
     tri = w["tri"]
     for a, b in cfmap.outline_segments(tri):
         ax.plot([w["s"][a], w["s"][b]], [w["z"][a], w["z"][b]], color=cfmap.OUTLINE_C, lw=0.7, zorder=4)
@@ -390,7 +394,9 @@ def cover_page(res, cfg, pdf_path, project=None, logo=None, drawing_no=""):
     comp = tot("compared")
     pc = lambda v: f"{100 * v / comp:.0f}% OF COMPARED AREA" if comp else "-"
     prd = res["proud"]
-    red_before, red_now = tot("proud_before"), tot("proud_now")
+    red_before = tot("proud_before")
+    # red now over the whole scan, the number the C-F sheet's legend shows (proud_now is the compared area only)
+    red_now = sum((w["inside"] & (np.nan_to_num(w["new"], nan=-9.0) > prd)).sum() for w in walls) * res["cell"] ** 2
     tiles = [
         (f"{tot('c1'):.1f} m2", f"ROCK REMOVED > {res['noise']:.2f} m", pc(tot("c1")), CLASSES[0][2], "white"),
         (f"{tot('c3'):.0f} m2", f"NO MEASURABLE CHANGE (+/-{res['noise']:.2f} m)", pc(tot("c3")), CLASSES[1][2], DARK),
@@ -398,10 +404,11 @@ def cover_page(res, cfg, pdf_path, project=None, logo=None, drawing_no=""):
          f"OF {red_before:.1f} m2 RED IN THE EARLIER SCANS", "#ffffff", DARK)
         if red_before >= 0.05 else
         ("NONE", "NOTHING RED IN EARLIER SCANS", f"(NO CUT > {prd:.3f} m IN THE COMPARED AREA)", "#ffffff", DARK),
-        (f"{tot('red_still'):.1f} m2", "STILL RED: STILL TO CUT > %.3f m" % prd,
-         f"RED NOW {red_now:.1f} m2, INCL. {tot('red_new'):.1f} m2 NEWLY RED", "#d83f3f", "white")
+        (f"{red_now:.1f} m2", "RED NOW: STILL TO CUT > %.3f m" % prd,
+         f"{tot('red_still'):.1f} m2 ALSO RED BEFORE + {max(red_now - tot('red_still'), 0):.1f} m2 NEW",
+         "#d83f3f", "white")
         if red_now >= 0.05 else
-        ("NONE", "NO RED IN THE COMPARED AREA NOW", f"NOTHING MORE THAN {prd:.3f} m TO CUT THERE", "#dcfce7", DARK),
+        ("NONE", "NO RED ON THIS SCAN", f"NOTHING MORE THAN {prd:.3f} m TO CUT", "#dcfce7", DARK),
     ]
     hl = textwrap.wrap(headline(res), 90)
     for i, t in enumerate(hl[:2]):
@@ -429,7 +436,8 @@ def cover_page(res, cfg, pdf_path, project=None, logo=None, drawing_no=""):
         low = min(low, ax.get_position().y0)
     handles = [Patch(fc=c, ec="0.5", lw=0.5, hatch="////" if code == 5 else None,
                      label=t.format(noise=res["noise"])) for code, t, c in CLASSES]
-    handles += [plt.Line2D([], [], color="#111827", ls="--", lw=0.8, label="AREA COMPARED WITH EARLIER SCAN YYMMDD"),
+    handles += [plt.Line2D([], [], color="#d83f3f", lw=1.6, label=f"RED ON THIS SCAN'S C-F MAP (CUT > {prd:.3f} m)"),
+                plt.Line2D([], [], color="#111827", ls="--", lw=0.8, label="AREA COMPARED WITH EARLIER SCAN YYMMDD"),
                 plt.Line2D([], [], color=cfmap.OUTLINE_C, lw=0.8, label="OUTLINE OF THIS SCAN")]
     fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.03, max(low - 0.035, 0.175)), ncol=2, fontsize=7,
                frameon=False, handlelength=2.2, columnspacing=1.5)
