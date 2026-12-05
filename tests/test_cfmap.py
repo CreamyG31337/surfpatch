@@ -168,7 +168,8 @@ def test_regions(site, tmp_path):
     fig, ax = plt.subplots()
     leg = cfmap._draw_regions(ax, dict(regions=regs), "L", 20, 30)
     assert [t.get_text() for t in ax.texts] == ["261129"]     # 261203 only touches the window edge
-    assert len(leg) == 1 and len(ax.lines) == 2
+    # shared edge at x=30 is merged once -> 3 non-overlapping segments (left U, right U, shared seam)
+    assert len(leg) == 1 and len(ax.lines) == 3
     plt.close(fig)
 
 

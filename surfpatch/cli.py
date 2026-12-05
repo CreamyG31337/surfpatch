@@ -13,6 +13,7 @@
   rebuild-source XML OUT                   TBC source-data-only export -> TIN (clipped to its Boundary)
   mtx-to-xyz MTX [OUT]                     HYPACK sparse matrix (.MTX) bathymetry -> E N Z .xyz
   cfmap    CONFIG SCAN... --out DIR        cut/fill map sheets of scanned walls vs a design corridor (.rxl)
+  cflatest CONFIG --out DIR                one C-F map of all scans in the config's history, newest scan wins
   volreport JOB.json [NAME...] [--out DIR] TIN-to-TIN volume report PDFs (summary, plan, cross-section)
   lazcheck LAZ --control CSV | --against LAZ2   drone/LiDAR vertical bias & tilt vs control or an earlier flight
   seccheck CONFIG --out DIR                design TIN vs every section drawn on vector PDF sheets (full width);
@@ -283,11 +284,26 @@ def cmd_mtx_to_xyz(a):
           f"{P[:, 0].max():.2f}  EL {P[:, 2].min():.2f} to {P[:, 2].max():.2f}\nwrote {out}")
 
 
+def cmd_cflatest(a):
+    from . import cflatest
+    r = cflatest.run(a.config, a.out, since=a.since, until=a.until)
+    for row in r["table"]:
+        print(*row[:6], sep=" | ")
+    print(f"{r['points']} pts, {r['used']} used, CC vs sections max {r['check_max_diff']:.3f} m")
+    for w in r["walls"]:
+        print(f"  {w['wall']} {fmt(w['s0'])}..{fmt(w['s1'])} {w['n']} pts {w['area']:.0f} m2")
+    for k, v in sorted(r["audit_counts"].items(), key=lambda t: -t[1]):
+        print(f"  {v:6d}  {k}")
+    print(f"wrote {r['sheet']}\n      {r['audit']}\n      {r['scan_use']}\n      {r['scan_dates']}")
+
+
 def cmd_cfmap(a):
     from . import cfmap
     cfg = cfmap.load_config(a.config)
     if a.engine:
         cfg["engine"] = a.engine
+    if a.no_changes:
+        cfg["history"] = None
     r = cfmap.run(cfg, _csvs(a.scan), a.out, name=a.name, order=a.order, download=a.download,
                   build_sheet=not a.no_sheet)
     print(f"{r['points']} points, {r['used']} used (on a wall, above toe + margin, within max_dist); "
@@ -296,6 +312,12 @@ def cmd_cfmap(a):
     for w in r["walls"]:
         print(f"  {w['wall']} wall: {w['n']} pts, {fmt(w['s0'])}..{fmt(w['s1'])}, {w['area']:.1f} m2")
     print(f"wrote {r['views']}\n      {r['job']}" + (f"\n      {r['sheet']}" if r["sheet"] else ""))
+    if r.get("changes"):
+        c = r["changes"]
+        print("changes since the last scan (cover page 1), compared with:", ", ".join(c["compared_with"]) or "none")
+        print("  " + c["headline"])
+        for line in c["lines"]:
+            print("  - " + line)
 
 
 def cmd_volreport(a):
@@ -403,7 +425,15 @@ def main(argv=None):
     sp.add_argument("--order", default="PNEZD", help="column order for CSVs without a header")
     sp.add_argument("--engine", choices=["auto", "cloudcompare", "section"])
     sp.add_argument("--no-sheet", action="store_true", help="map views + sheetwrap job only")
+    sp.add_argument("--no-changes", action="store_true", help="skip the 'changes since the last scan' cover")
     sp.add_argument("--download", action="store_true", help="allow reading OneDrive online-only LAZ")
+
+    sp = sub.add_parser("cflatest", help="one C-F map from every scan in the config's history, newest scan wins")
+    sp.set_defaults(fn=cmd_cflatest)
+    sp.add_argument("config", help="cfmap JSON config with 'history' (and optional 'latest')")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--since", help="only scans dated YYMMDD or later")
+    sp.add_argument("--until", help="only scans dated YYMMDD or earlier")
 
     sp = sub.add_parser("volreport", help="TIN-to-TIN volume report PDFs from a JSON job file")
     sp.set_defaults(fn=cmd_volreport)

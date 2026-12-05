@@ -25,9 +25,18 @@ Config (JSON), all keys optional except "alignment":
                  else on a short leader, else omitted (biggest |C/F| first); "auto" label_cell then labels up to
                  label_all_max (600) points
   sheet_length   m of wall per sheet (default 40); longer walls get several sheets, on round stations
+  gap_split      m; when set, the wall's stations are first split where scan points are more than this apart
+                 (separate stretches never share a sheet), and a stretch longer than sheet_length is cut into equal
+                 sheets on minor_sta stations (instead of full-length sheets plus a short last one). Default None.
+  history        "changes since the last scan" cover page (surfpatch.cfchange) in front of the sheets:
+                 {"folder": dir, "pattern": "*/scans/*scan*.csv", "exclude": [file names]}. Earlier scans = files there
+                 whose name starts with an older YYMMDD date. Default None = no cover.
   fade_overlap   dim/fade reference overlap strips outside a sheet's station window (default true)
   label_grid     m; label values interpolated at grid nodes this far apart (TBC labels a 0.6 m grid) instead of
                  at scan points; 0 = off (default)
+  label_halo     "auto" (default), "stroke", or "box": "stroke" = white outlined halo (best look on 1-4 sheet
+                 maps); "box" = tight translucent pill behind real PDF text (~10x smaller PDF); "auto" uses
+                 "stroke" for <= 4 sheets and "box" for larger multi-sheet sets
   dividers       list of vertical station dividing lines (e.g. scan-date seams): [{"station": 20.0 or "0+020",
                  "before": "...", "after": "...", "side": "L"|"R", "color": "#0b4f9c", "label": "..."}]
                  ("left"/"right" alias "before"/"after"; only drawn when strictly inside a sheet's window)
@@ -48,6 +57,7 @@ Config (JSON), all keys optional except "alignment":
 import csv
 import datetime as dt
 import json
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -74,8 +84,9 @@ ABOVE_LABEL = "ABOVE DESIGN WALL TOP: NO DESIGN, NOT MAPPED"
 DEFAULTS = {"wall_names": {"L": "LEFT", "R": "RIGHT"}, "tcf": None,
             "grid": {"major_sta": 10, "minor_sta": 5, "major_el": 10, "minor_el": 5},
             "max_edge": 3.0, "toe_margin": 0.3, "max_dist": 3.0, "thin_cell": "auto", "label_cell": "auto",
+            "label_halo": "auto",
             "sheet_length": 40.0, "fade_overlap": True, "dividers": [], "above_top_margin": None,
-            "engine": "auto", "sheet": {}}
+            "gap_split": None, "history": None, "engine": "auto", "sheet": {}}
 
 
 # ---------------------------------------------------------------- colours, labels
@@ -263,7 +274,7 @@ def label_mask(s, z, cell):
 AX_W, AX_H = 14 * 72 * 0.86, 8.5 * 72 * 0.82          # map axes size (pt) on the view page
 
 
-def _placed_labels(ax, s, Z, cf, idx, side, s0, s1, z0, z1, pt_per_m, halo, fs=6.5):
+def _placed_labels(ax, s, Z, cf, idx, side, s0, s1, z0, z1, pt_per_m, halo_kw, fs=6.5):
     """Experimental (config "label_place": true): overlap-free value labels via surfpatch.labels - beside the
     point, else on a short leader, else omitted; biggest |C/F| first. Returns (placed, on leaders, candidates)."""
     idx = idx[np.argsort(-np.abs(cf[idx]), kind="stable")]
@@ -275,7 +286,7 @@ def _placed_labels(ax, s, Z, cf, idx, side, s0, s1, z0, z1, pt_per_m, halo, fs=6
     for p in placed:
         k = idx[p.i]
         ax.annotate(texts[p.i], (s[k], Z[k]), xytext=(p.cx - xd[p.i], p.cy - yd[p.i]), textcoords="offset points",
-                    fontsize=fs, color="0.1", ha="center", va="center", zorder=5, path_effects=halo)
+                    fontsize=fs, color="0.1", ha="center", va="center", zorder=5, **halo_kw)
         if p.leader:
             ax.annotate("", (s[k], Z[k]), xytext=(p.leader[2] - xd[p.i], p.leader[3] - yd[p.i]),
                         textcoords="offset points", zorder=4,
@@ -315,17 +326,19 @@ def _draw_dividers(ax, cfg, side, wa, wb, s0, s1, z0, z1):
         if not leg:
             sides = " / ".join(t for t in (before, after) if t)
             leg = f"SCAN BOUNDARY (STA {fmt_sta(sta)})" + (f": {sides}" if sides else "")
-        shown.append({"kind": "line", "color": col, "width": DIVIDER_LW, "label": leg})
+        shown.append({"kind": "line", "color": col, "width": DIVIDER_LW, "dashed": True, "label": leg})
     return shown
 
 
 def _draw_regions(ax, cfg, side, wa, wb):
     """Draw the configured outlined regions (cfg["regions"]) of this wall that reach into (wa, wb), each labelled
-    once per part with enough area inside the window. Returns the legend entries (one, or none)."""
+    once per part with enough area inside the window. Shared edges between adjacent regions are merged so dashed
+    outlines are drawn once (not doubled into solid lines). Returns the legend entries (one, or none)."""
+    from shapely import line_merge, unary_union
     from shapely.geometry import Polygon, box
     win = box(wa, -1e5, wb, 1e5)
     min_area = float(cfg.get("region_label_min_area", 2.0))
-    drawn = False
+    boundaries = []
     for r in cfg.get("regions") or []:
         if r.get("side") and r["side"] != side:
             continue
@@ -334,11 +347,7 @@ def _draw_regions(ax, cfg, side, wa, wb):
             g = g if g.is_valid else g.buffer(0)
             if g.is_empty or not g.intersects(win):
                 continue
-            drawn = True
-            for ring in rings:
-                c = np.asarray(ring, float)
-                c = np.vstack([c, c[:1]])
-                ax.plot(c[:, 0], c[:, 1], color=REGION_C, lw=REGION_LW, ls=(0, (5, 2)), zorder=6)
+            boundaries.append(g.boundary)
             if not r.get("label"):
                 continue
             vis = g.intersection(win)
@@ -348,9 +357,14 @@ def _draw_regions(ax, cfg, side, wa, wb):
                 ax.text(q.x, q.y, r["label"], color=REGION_C, fontsize=7.5, fontweight="bold", ha="center",
                         va="center", zorder=7, clip_on=True,
                         bbox=dict(boxstyle="round,pad=0.2", fc="white", ec=REGION_C, lw=0.6, alpha=0.9))
-    if not drawn:
+    if not boundaries:
         return []
-    return [{"kind": "line", "color": REGION_C, "width": REGION_LW,
+    merged = line_merge(unary_union(boundaries))
+    for seg in getattr(merged, "geoms", [merged]):
+        if seg.geom_type == "LineString" and not seg.is_empty:
+            c = np.asarray(seg.coords, float)
+            ax.plot(c[:, 0], c[:, 1], color=REGION_C, lw=REGION_LW, ls=(0, (5, 2)), zorder=6)
+    return [{"kind": "line", "color": REGION_C, "width": REGION_LW, "dashed": True,
              "label": cfg.get("region_legend") or "OUTLINED AREAS (SEE LABELS)"}]
 
 
@@ -430,7 +444,10 @@ def map_page(pdf, design, s, Z, d, side, cfg, bands, window=None, above=None):
     daylight = bool((cf.min() < 0 < cf.max()))
     if daylight:                                       # 0.00 cut/fill line, as TBC draws it
         ax.tricontour(tri, cf, levels=[0.0], colors=[DAYLIGHT_C], linewidths=DAYLIGHT_LW, zorder=3)
-    halo = [pe.withStroke(linewidth=1.6, foreground=(1, 1, 1, 0.75))]
+    use_box = cfg.get("label_halo") == "box"
+    box_kw = {"bbox": dict(boxstyle="round,pad=0.02,rounding_size=0.18", facecolor="white", edgecolor="none", alpha=0.38)}
+    halo_kw = box_kw if use_box else {"path_effects": [pe.withStroke(linewidth=1.6, foreground=(1, 1, 1, 0.75))]}
+    grid_halo_kw = box_kw if use_box else {"path_effects": [pe.withStroke(linewidth=1.0, foreground=(1, 1, 1, 0.7))]}
     lab_cell = cfg["label_cell"]
     grid_step = cfg.get("label_grid") or 0
     n_lab = n_lead = n_cand = 0
@@ -449,7 +466,7 @@ def map_page(pdf, design, s, Z, d, side, cfg, bands, window=None, above=None):
         ax.plot(GS[m], GZ[m], "+", color="0.3", ms=3, mew=0.4, zorder=4)
         for x, z, v in zip(GS[m], GZ[m], np.asarray(gv)[m]):
             ax.annotate(cf_label(v), (x, z), xytext=(1, 1), textcoords="offset points", fontsize=fs, color="0.1",
-                        zorder=5, path_effects=[pe.withStroke(linewidth=1.0, foreground=(1, 1, 1, 0.7))])
+                        zorder=5, **grid_halo_kw)
         lab_cell = 0
     else:
         # Labels go through the overlap-free placer (surfpatch.labels): next to the point if there is room, else
@@ -468,9 +485,9 @@ def map_page(pdf, design, s, Z, d, side, cfg, bands, window=None, above=None):
         if not place:
             for x, z, v in zip(s[lm], Z[lm], cf[lm]):
                 ax.annotate(cf_label(v), (x, z), xytext=(2, 2), textcoords="offset points", fontsize=lab_fs,
-                            color="0.1", zorder=5, path_effects=halo)
+                            color="0.1", zorder=5, **halo_kw)
         elif len(idx):
-            n_lab, n_lead, n_cand = _placed_labels(ax, s, Z, cf, idx, side, s0, s1, z0, z1, pt_per_m, halo, lab_fs)
+            n_lab, n_lead, n_cand = _placed_labels(ax, s, Z, cf, idx, side, s0, s1, z0, z1, pt_per_m, halo_kw, lab_fs)
 
     steps = [round(b, 2) for a, b in design.cor.steps() if s0 <= b <= s1]
     lines = {b: True for b in steps}
@@ -587,9 +604,9 @@ def sheet_job(cfg, design, scan_names, pages, map_pdf, out_pdf, stem=""):
                     + ("" if p["labels_all"] else
                        "; VALUES LEFT OFF WHERE THEY WOULD OVERLAP" if p.get("label_place") else ", ONE PER CELL")})]
         if info["toe_shown"]:
-            legend.append({"kind": "line", "color": "#8b4513", "width": 1.2, "label": "DESIGN TOE (DASHED)"})
+            legend.append({"kind": "line", "color": "#8b4513", "width": 1.2, "dashed": True, "label": "DESIGN TOE (DASHED)"})
         if info.get("overlap_faded"):
-            legend.append({"kind": "line", "color": "#4d4d4d", "width": 1.0,
+            legend.append({"kind": "line", "color": "#4d4d4d", "width": 1.0, "dashed": True,
                            "label": "MATCHLINE (DASHED): FADED AREA SHOWN ON ADJACENT SHEET"})
         for div_leg in info.get("dividers") or []:
             legend.append(div_leg)
@@ -628,13 +645,30 @@ def windows(s, length, align):
     return [tuple(w) for w in out]
 
 
+def plan_windows(s, cfg):
+    """Sheet windows for stations s: windows() as before, or with cfg["gap_split"] separate stretches split on gaps
+    and long stretches cut into equal sheets on minor_sta stations."""
+    length, gap = cfg["sheet_length"], cfg.get("gap_split")
+    if not gap:
+        return windows(s, length, cfg["grid"]["major_sta"])
+    xs = np.sort(np.asarray(s, float))
+    step = float(cfg["grid"].get("minor_sta") or 5)
+    out = []
+    for cl in np.split(xs, np.flatnonzero(np.diff(xs) > gap) + 1):
+        a, b = float(cl[0]), float(cl[-1])
+        n = max(1, int(np.ceil((b - a) / (length * 1.05))))   # 5% slack: a 41 m stretch stays on one sheet
+        cuts = [a] + [round((a + (b - a) * i / n) / step) * step for i in range(1, n)] + [b]
+        out += [(cuts[i], cuts[i + 1]) for i in range(n) if cuts[i + 1] > cuts[i]]
+    return out
+
+
 
 def load_config(path_or_dict):
     if isinstance(path_or_dict, dict):
         cfg, base = dict(path_or_dict), Path.cwd()
     else:
         p = Path(path_or_dict)
-        cfg, base = json.loads(p.read_text()), p.parent
+        cfg, base = json.loads(p.read_text(encoding="utf-8-sig")), p.parent   # sig: PowerShell writes a BOM
     out = {**DEFAULTS, **cfg}
     out["grid"] = {**DEFAULTS["grid"], **cfg.get("grid", {})}
     rel = lambda v: str(v if Path(v).is_absolute() else base / v)
@@ -643,7 +677,25 @@ def load_config(path_or_dict):
         out["tcf"] = rel(out["tcf"])
     if out.get("walls"):
         out["walls"] = {k: rel(v) for k, v in out["walls"].items()}
+    if out.get("history") and out["history"].get("folder"):
+        out["history"] = {**out["history"], "folder": rel(out["history"]["folder"])}
     return out
+
+
+def _changes_cover(cfg, design, scans, out, stem, sheet_pdf):
+    """cfg["history"]: compare with earlier scans and put the 'changes since the last scan' page in front."""
+    from . import cfchange
+    h = cfg["history"]
+    folder = Path(h["folder"])
+    cands = [p for p in folder.glob(h.get("pattern", "*.csv")) if p.is_file()]
+    prev = cfchange.find_previous(Path(scans[0]), cands, exclude=set(h.get("exclude", [])))
+    res = cfchange.compare(cfg, scans, prev, design=design, quiet=True)
+    cover = out / f"{stem} - changes cover.pdf"
+    drawing_no = cfg.get("sheet", {}).get("drawing_no", "")
+    cfchange.cover_page(res, cfg, cover, drawing_no=drawing_no.replace("{prefix}", re.split(r"[-_ ]", stem)[0]))
+    final = cfchange.prepend(cover, sheet_pdf)
+    return {"headline": cfchange.headline(res), "lines": cfchange.summary_lines(res), "cover": cover,
+            "sheet": final, "compared_with": [p.name for _, p in res["named"]]}
 
 
 def run(cfg, scans, out_dir, name=None, order="PNEZD", download=False, build_sheet=True):
@@ -699,26 +751,35 @@ def run(cfg, scans, out_dir, name=None, order="PNEZD", download=False, build_she
                         "ABOVE DESIGN WALL TOP" if above[i] else ""])
 
     bands = read_tcf(cfg["tcf"], cfg.get("tcf_keep_top", False)) if cfg.get("tcf") else DEFAULT_BANDS
+    wall_plans = []
+    for sd in ("L", "R"):
+        k = ok & (side == sd)
+        if k.sum() < 3:
+            continue
+        ss, zz, dd = s[k], P[k, 2], d[k]
+        cell = cfg["thin_cell"]
+        if cell == "auto":
+            cell = 0.1 if k.sum() > 20000 else 0
+        if cell:
+            ss, zz, dd = thin(ss, zz, dd, cell)
+        wins = [(wa, wb) for wa, wb in plan_windows(ss, cfg)
+                if ((ss >= wa - 2 * cfg["max_edge"]) & (ss <= wb + 2 * cfg["max_edge"])).sum() >= 3
+                and (k & (s >= wa) & (s <= wb)).sum() >= 1]
+        if wins:
+            wall_plans.append((sd, k, ss, zz, dd, wins))
+    n_pages = sum(len(w) for *_, w in wall_plans)
+    page_cfg = dict(cfg)
+    if page_cfg.get("label_halo", "auto") == "auto":
+        page_cfg["label_halo"] = "box" if n_pages > 4 else "stroke"
     map_pdf = out / f"{stem} C-F MAP - views.pdf"
     pages = []
     with PdfPages(map_pdf) as pdf:
-        for sd in ("L", "R"):
-            k = ok & (side == sd)
-            if k.sum() < 3:
-                continue
-            ss, zz, dd = s[k], P[k, 2], d[k]
-            cell = cfg["thin_cell"]
-            if cell == "auto":
-                cell = 0.1 if k.sum() > 20000 else 0
-            if cell:
-                ss, zz, dd = thin(ss, zz, dd, cell)
-            for wa, wb in windows(ss, cfg["sheet_length"], cfg["grid"]["major_sta"]):
+        for sd, k, ss, zz, dd, wins in wall_plans:
+            for wa, wb in wins:
                 near = (ss >= wa - 2 * cfg["max_edge"]) & (ss <= wb + 2 * cfg["max_edge"])
                 kin = k & (s >= wa) & (s <= wb)
-                if near.sum() < 3 or kin.sum() < 1:
-                    continue
                 ka = above & (side == sd) & (s >= wa - 2 * cfg["max_edge"]) & (s <= wb + 2 * cfg["max_edge"])
-                info = map_page(pdf, design, ss[near], zz[near], dd[near], sd, cfg, bands, window=(wa, wb),
+                info = map_page(pdf, design, ss[near], zz[near], dd[near], sd, page_cfg, bands, window=(wa, wb),
                                 above=(s[ka], P[ka, 2]))
                 nl, nld, nc = info["labels"]
                 if nc:
@@ -740,8 +801,11 @@ def run(cfg, scans, out_dir, name=None, order="PNEZD", download=False, build_she
         built = r.returncode == 0
         if not built:
             print(f"sheetwrap did not build the sheet: {(r.stderr or r.stdout).strip()[-400:]}")
+    changes = None
+    if built and cfg.get("history"):
+        changes = _changes_cover(cfg, design, scans, out, stem, out_pdf)
     return {"engine": engine, "points": len(P), "used": int(ok.sum()), "above_top": int(above.sum()),
-            "check_max_diff": check,
+            "check_max_diff": check, "changes": changes,
             "views": map_pdf, "job": job_path, "sheet": out_pdf if built else None,
             "walls": [{k: v for k, v in p.items() if k != "info"} | {"area": p["info"]["area"],
                                                                      "bands": p["info"]["bands"]} for p in pages]}

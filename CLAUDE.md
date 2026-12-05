@@ -32,8 +32,20 @@ See README.md.
 - `surfpatch/drone.py`: `drone_patch` (confirmed-lowest ground from repeat flights), `cell_stats`,
   `confirmed_lowest`, `grid_tin`, `region_outline`. Uses generic `mask_polygon`/`--boundary` and `check`/`--check`.
 - `surfpatch/cc.py`: CloudCompare command-line wrapper (`find_exe`, `run`, `c2m`). Arrays are (east, north, z).
-- `surfpatch/cfmap.py`: cut/fill map sheets of wall scans vs an .rxl corridor.
+- `surfpatch/cfmap.py`: cut/fill map sheets of wall scans vs an .rxl corridor. Config `gap_split` (2026-12-05:
+  `plan_windows` splits sheets on scan gaps, equal sheets on minor_sta) and `history` (cfchange cover in front;
+  CLI `--no-changes` skips it). `load_config` reads utf-8-sig.
   Design wall faces are wound up (CCW in plan), not "toward the CL", which got corner cross faces wrong.
+- `surfpatch/cfchange.py` (2026-12-05): "changes since the last scan" cover page for a cfmap sheet. `find_previous`
+  (earlier scans by YYMMDD file-name date, then mtime), `compare` (newest earlier scan at each spot on a 0.25 m
+  station/EL grid, both by design section; change = earlier - new distance, + = rock removed; classes removed > 0.10,
+  removed / no change / further out / new area, split at the no-change band), `estimate_noise` (band measured from
+  the outward side, which only noise makes: 2 x 1.4826 x median, floor 0.05 m), `headline`, `summary_lines`,
+  `cover_page` (11x17), `prepend`. Which folders to search is the caller's config (`history`).
+- `surfpatch/cflatest.py` (2026-12-05): latest-scan composite (all `history` scans stacked newest first, newest wins
+  per spot; merged CSV, scan-use, scan-date map, audit CSV, cover / scan index). Config `latest` (name, title,
+  drawing_no, cover_title, edge_pad, audit_surface). CLI `cflatest`. Fixed 40 m sheets (no gap_split) so page
+  numbers stay put between issues.
 - `surfpatch/labels.py` (2026-11-16): `place_labels`, overlap-free point labels in one greedy pass (8 positions
   beside the point, then rings on leaders, else dropped; priority = input order). EXPERIMENTAL: cfmap uses it only with config `"label_place": true`; the default is the
   original fixed-offset labels (user preferred their regular look on evenly spaced scans).
