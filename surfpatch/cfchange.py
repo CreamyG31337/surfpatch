@@ -423,9 +423,23 @@ def cover_page(res, cfg, pdf_path, project=None, logo=None, drawing_no=""):
         W.text(x + 0.01, ty0 + 0.01, sub, fontsize=6.6, color=tc)
         x += 0.153
 
+    # method notes (sized first so the change map and its legend stay clear of them on narrow/tall scans)
+    notes = [
+        f"CHANGE = EARLIER C-F MINUS THIS SCAN'S C-F AT THE SAME STATION AND ELEVATION, BOTH MEASURED SQUARE TO THE DESIGN "
+        f"WALL BY DESIGN CROSS-SECTION, ON A {res['cell']:g} m GRID. + = FACE MOVED TOWARD THE DESIGN (ROCK REMOVED).",
+        "AT EACH SPOT THE NEWEST EARLIER SCAN COVERING IT IS USED. SCAN DATE = YYMMDD AT THE START OF THE SCAN FILE NAME.",
+        noise_line(res) + " SCAN POINTS ARE ABOUT 1 m APART AND TWO SCANS DO NOT HIT THE SAME SPOTS; A SINGLE BLOCK "
+        "REMOVED BETWEEN SCAN POINTS MAY NOT SHOW.",
+        "AREAS ARE UNROLLED WALL AREAS. THE C-F MAP SHEETS THAT FOLLOW ARE THIS SCAN ONLY (DISTANCES BY CLOUDCOMPARE).",
+    ]
+    note_lines = [(k == 0, f"{i}. {p}" if k == 0 else p) for i, t in enumerate(notes, 1)
+                  for k, p in enumerate(textwrap.wrap(t, 205))]
+    ny_top = 0.045 + 0.012 * len(note_lines)
+    leg_min_y = ny_top + 0.115                        # room for "NOTES" heading + gap + 4-row legend
+
     # change map(s)
     n = len(walls)
-    top, bot = ty0 - 0.02, 0.185
+    top, bot = ty0 - 0.02, max(0.185, leg_min_y + 0.02)
     h = (top - bot) / n
     low = top
     for i, w in enumerate(walls):
@@ -439,7 +453,7 @@ def cover_page(res, cfg, pdf_path, project=None, logo=None, drawing_no=""):
     handles += [plt.Line2D([], [], color="#d83f3f", lw=1.6, label=f"RED ON THIS SCAN'S C-F MAP (CUT > {prd:.3f} m)"),
                 plt.Line2D([], [], color="#111827", ls="--", lw=0.8, label="AREA COMPARED WITH EARLIER SCAN YYMMDD"),
                 plt.Line2D([], [], color=cfmap.OUTLINE_C, lw=0.8, label="OUTLINE OF THIS SCAN")]
-    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.03, max(low - 0.035, 0.175)), ncol=2, fontsize=7,
+    fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.03, max(low - 0.035, leg_min_y)), ncol=2, fontsize=7,
                frameon=False, handlelength=2.2, columnspacing=1.5)
 
     # right column: findings
@@ -498,20 +512,10 @@ def cover_page(res, cfg, pdf_path, project=None, logo=None, drawing_no=""):
     if not rowsx:
         W.text(rx, ty, "NONE: NO EARLIER SCAN COVERS THIS AREA.", fontsize=7.5, color=DARK)
 
-    # method notes
-    notes = [
-        f"CHANGE = EARLIER C-F MINUS THIS SCAN'S C-F AT THE SAME STATION AND ELEVATION, BOTH MEASURED SQUARE TO THE DESIGN "
-        f"WALL BY DESIGN CROSS-SECTION, ON A {res['cell']:g} m GRID. + = FACE MOVED TOWARD THE DESIGN (ROCK REMOVED).",
-        "AT EACH SPOT THE NEWEST EARLIER SCAN COVERING IT IS USED. SCAN DATE = YYMMDD AT THE START OF THE SCAN FILE NAME.",
-        noise_line(res) + " SCAN POINTS ARE ABOUT 1 m APART AND TWO SCANS DO NOT HIT THE SAME SPOTS; A SINGLE BLOCK "
-        "REMOVED BETWEEN SCAN POINTS MAY NOT SHOW.",
-        "AREAS ARE UNROLLED WALL AREAS. THE C-F MAP SHEETS THAT FOLLOW ARE THIS SCAN ONLY (DISTANCES BY CLOUDCOMPARE).",
-    ]
-    lines = [(k == 0, f"{i}. {p}" if k == 0 else p) for i, t in enumerate(notes, 1)
-             for k, p in enumerate(textwrap.wrap(t, 205))]
-    ny = 0.045 + 0.012 * len(lines)
+    # method notes (sized above)
+    ny = ny_top
     W.text(0.03, ny + 0.014, "NOTES", fontsize=8, fontweight="bold", color=NAVY)
-    for first, t in lines:
+    for first, t in note_lines:
         W.text(0.03 if first else 0.04, ny, t, fontsize=6.8, color=DARK)
         ny -= 0.012
     W.text(0.97, 0.03, f"COVER: CHANGES SINCE LAST SCAN   |   {drawing_no}   |   {dt.date.today().isoformat()}",

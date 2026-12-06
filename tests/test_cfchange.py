@@ -110,3 +110,25 @@ def test_first_scan_has_nothing_to_compare(tmp_path):
     assert res["walls"]["R"]["stats"]["compared"] == 0
     assert "first scan" in cfchange.summary_lines(res)[0]
     cfchange.cover_page(res, cfchange.cfmap.load_config(cfg), tmp_path / "cover.pdf")
+
+
+def test_narrow_scan_legend_clears_notes(tmp_path):
+    """On a narrow/tall scan (high Z/station aspect), the change-map legend must stay above the NOTES block."""
+    import pymupdf
+    rxl = tmp_path / "test.rxl"
+    rxl.write_text(rxl_text())
+    cfg = {"alignment": str(rxl), "engine": "section", "wall_names": {"R": "EAST"}}
+    p_old, p_new = tmp_path / "260101-scan.csv", tmp_path / "260102-scan.csv"
+    grid = [(s, z) for s in np.arange(20, 30.1, 0.8) for z in np.arange(205, 214.1, 0.8)]
+    write_scan(p_old, [wall_point(s, z, "R", 0.35) for s, z in grid])
+    write_scan(p_new, [wall_point(s, z, "R", 0.15 if s < 23 else 0.35) for s, z in grid])
+    os.utime(p_old, (1, 1))
+    res = cfchange.compare(cfg, [p_new], [p_old], quiet=True)
+    pdf = cfchange.cover_page(res, cfchange.cfmap.load_config(cfg), tmp_path / "narrow.pdf")
+    with pymupdf.open(pdf) as doc:
+        pg = doc[0]
+        leg_rects = pg.search_for("NEW AREA: NOT SCANNED BEFORE")
+        notes_rects = pg.search_for("NOTES")
+        assert leg_rects and notes_rects
+        # PDF y increases downward: bottom of last legend row must be strictly above top of NOTES heading
+        assert leg_rects[0].y1 < notes_rects[0].y0 - 4.0
