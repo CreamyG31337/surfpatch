@@ -42,3 +42,26 @@ def test_newest_scan_wins(tmp_path):
     write_scan(scans / "260105-wall scan 2.csv", [wall_point(s, z, "R", 0.1) for s, z in grid(44, 52)])
     r2 = cflatest.run(tmp_path / "cfg.json", tmp_path / "out")
     assert r2["span"] == "260101-260105b" and r["merged"].exists()
+
+
+def test_cflatest_with_zone(tmp_path):
+    (tmp_path / "test.rxl").write_text(rxl_text())
+    scans = tmp_path / "scans"
+    scans.mkdir()
+    grid = [(s, z) for s in np.arange(20, 50.1, 0.8) for z in np.arange(205, 213.1, 0.8)]
+    write_scan(scans / "260101-wall scan.csv", [wall_point(s, z, "R", 0.15) for s, z in grid])
+    cfg = {
+        "alignment": "test.rxl", "engine": "section", "wall_names": {"R": "EAST"},
+        "history": {"folder": "scans", "pattern": "*scan*.csv"},
+        "latest": {"name": "walls latest"},
+        "zones": [{"name": "STRUCTURE", "start": 30.0, "end": 40.0, "proud": 0.0,
+                   "bands": {"breaks": [-0.3, -0.1, 0.0, 0.1, 0.3],
+                             "colors": ["#990000", "#ff0000", "#ff6600", "#ffffff", "#00ac00", "#0000ff"]}}],
+    }
+    (tmp_path / "cfg.json").write_text(json.dumps(cfg))
+    r = cflatest.run(tmp_path / "cfg.json", tmp_path / "out")
+    assert [w["zone"] for w in r["walls"]] == [None, "STRUCTURE", None]
+    if r["sheet"]:
+        import pymupdf
+        with pymupdf.open(r["sheet"]) as doc:
+            assert len(doc) == 4 and "separate tolerance zone" in doc[0].get_text()

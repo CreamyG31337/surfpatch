@@ -100,9 +100,41 @@ def _wall_points(design, cfg, P, srange=None):
     return s, side, P[:, 2], d, ok
 
 
-def compare(cfg, new_scans, previous, cell=0.25, noise="auto", proud=PROUD, design=None, quiet=False):
+def _proud_grid(X, side, cfg, explicit_proud=None):
+    """Per-cell cut threshold (m, + = inside design line) for 'red': explicit_proud if given, else zone['proud']
+    inside matching cfg['zones'] and cfg['proud'] (default PROUD) outside."""
+    base = float(cfg.get("proud", PROUD)) if explicit_proud is None else float(explicit_proud)
+    arr = np.full(X.shape, base, float)
+    if explicit_proud is None:
+        for z in cfmap.zones_for_side(cfg, side):
+            if z.get("proud") is not None:
+                arr[(X >= z["start"] - 1e-9) & (X <= z["end"] + 1e-9)] = float(z["proud"])
+    return arr
+
+
+def _single_zone(walls, cfg):
+    """Return the zone dict if every inside grid cell across all walls lies in that single zone, else None."""
+    if not cfg.get("zones"):
+        return None
+    hit = None
+    for sd, w in walls.items():
+        xs = w["X"][w["inside"]]
+        if not len(xs):
+            continue
+        z0 = cfmap.zone_for(cfg, float(xs.min()), sd)
+        z1 = cfmap.zone_for(cfg, float(xs.max()), sd)
+        if z0 is None or z0 is not z1:
+            return None
+        if hit is not None and hit is not z0:
+            return None
+        hit = z0
+    return hit
+
+
+def compare(cfg, new_scans, previous, cell=0.25, noise="auto", proud=None, design=None, quiet=False):
     """Compare the new scan(s) with the earlier scans `previous` (newest first). noise = no-change band (m), or
-    "auto" (estimate_noise over every compared spot). Returns a dict per wall side."""
+    "auto" (estimate_noise over every compared spot). proud = cut threshold (m) for 'red', or None to use cfg/zones.
+    Returns a dict per wall side."""
     from matplotlib.tri import LinearTriInterpolator
     cfg = cfmap.load_config(cfg)
     design = design or cfmap.Design(cfg)
@@ -159,8 +191,13 @@ def compare(cfg, new_scans, previous, cell=0.25, noise="auto", proud=PROUD, desi
     if noise == "auto":
         allch = np.concatenate([(w["prev"] - w["new"])[w["inside"] & ~np.isnan(w["prev"])] for w in walls.values()])
         noise, sigma = estimate_noise(allch)
-    for w in walls.values():
+    all_proud = []
+    for sd, w in walls.items():
         ins, cmp_ = w["inside"], w["inside"] & ~np.isnan(w["prev"])
+        p_arr = _proud_grid(w["X"], sd, cfg, proud)
+        w["proud"] = p_arr
+        if ins.any():
+            all_proud.append(p_arr[ins])
         ch = w["prev"] - w["new"]
         code = np.zeros(w["X"].shape, int)
         code[ins & ~cmp_] = 5
@@ -178,7 +215,7 @@ def compare(cfg, new_scans, previous, cell=0.25, noise="auto", proud=PROUD, desi
         rb = code == 1
         st["where_removed"] = ((*np.percentile(w["X"][rb], [10, 90]), *np.percentile(w["Y"][rb], [10, 90]))
                                if rb.sum() >= 4 else None)
-        pb, pn = cmp_ & (w["prev"] > proud), cmp_ & (w["new"] > proud)
+        pb, pn = cmp_ & (w["prev"] > p_arr), cmp_ & (w["new"] > p_arr)
         st["proud_before"], st["proud_now"] = pb.sum() * a, pn.sum() * a
         out_ = pb & ~pn & (ch > noise)                # came out of the red AND the rock really moved
         k = pb & pn                                   # still red (as the C-F sheet shows it)
@@ -198,9 +235,13 @@ def compare(cfg, new_scans, previous, cell=0.25, noise="auto", proud=PROUD, desi
     # scans that only touch a sliver (< 0.5 m2) stay in the numbers but are not named on the cover
     named = [(d, p) for d, p in used
              if sum(b["area"] for w in walls.values() for b in w["stats"]["by_scan"] if b["file"] == p.name) >= 0.5]
-    for w in walls.values():
-        w["stats"]["by_scan"] = [b for b in w["stats"]["by_scan"] if b["area"] >= 0.5]
-    return {"walls": walls, "used": used, "named": named or used, "cell": cell, "noise": noise, "sigma": sigma, "proud": proud,
+    p_flat = np.concatenate(all_proud) if all_proud else np.array([float(cfg.get("proud", PROUD))])
+    p_min, p_max = float(p_flat.min()), float(p_flat.max())
+    proud_mixed = (p_max - p_min) > 1e-9
+    proud_val = float(cfg.get("proud", PROUD)) if proud_mixed else p_min
+    return {"walls": walls, "used": used, "named": named or used, "cell": cell, "noise": noise, "sigma": sigma,
+            "proud": proud_val, "proud_mixed": proud_mixed, "proud_range": (p_min, p_max),
+            "zone_single": _single_zone(walls, cfg),
             "scan": [Path(p).name for p in new_scans], "date": new_dates[-1] if new_dates else "",
             "design": design.rxl.name}
 
@@ -237,6 +278,30 @@ def headline(res):
     return " ".join(out)
 
 
+def _red_desc(res):
+    if res.get("proud_mixed"):
+        lo, hi = res["proud_range"]
+        return f"past the cut tolerance ({lo:.3f} m / {hi:.3f} m by zone)"
+    if res["proud"] <= 1e-9:
+        return "inside the design line (any cut > 0.000 m, 0 underbreak)"
+    return f"more than {res['proud']:.3f} m inside the design line"
+
+
+def _red_short(res):
+    if res.get("proud_mixed"):
+        return "BY ZONE TOL."
+    if res["proud"] <= 1e-9:
+        return "CUT > 0.000 m"
+    return f"CUT > {res['proud']:.3f} m"
+
+
+def _red_legend(res):
+    if res.get("proud_mixed"):
+        lo, hi = res["proud_range"]
+        return f"CUT > {lo:.3f} / {hi:.3f} m BY ZONE"
+    return _red_short(res)
+
+
 def summary_lines(res):
     """Plain-language findings, per wall (facts only)."""
     out = []
@@ -262,7 +327,8 @@ def summary_lines(res):
                        f"(largest {max(st['max_removed'], 0):.2f} m).")
         out.append(f"{st['c3']:.0f} m2 ({pc(st['c3'])}) is within +/-{noise:.2f} m of the earlier scan: no change the "
                    f"scans can measure. Median change over the compared area: {st['median']:+.3f} m.")
-        red = f"Red on the C-F map = rock still to cut, more than {proud:.3f} m inside the design line. "
+        red = f"Red on the C-F map = rock still to cut, {_red_desc(res)}. "
+        lim = "the limit" if res.get("proud_mixed") else f"{proud:.3f} m"
         if st["proud_before"] < 0.05 and st["proud_now"] < 0.05:
             red += "Nothing in the compared area was red in the earlier scans, and nothing there is red on this scan."
         elif st["proud_before"] < 0.05:
@@ -273,7 +339,7 @@ def summary_lines(res):
                      if st["red_still"] >= 0.05 else "none is still red")
             red += (f"Of the {st['proud_before']:.1f} m2 that was red in the earlier scans, {st['red_out']:.1f} m2 came "
                     f"out of the red (rock removed by more than the noise) and {still}. {st['red_dip']:.1f} m2 now "
-                    f"reads just under {proud:.3f} m and {st['red_new']:.1f} m2 just over it, both within the noise "
+                    f"reads just under {lim} and {st['red_new']:.1f} m2 just over it, both within the noise "
                     f"(not real change). Red on this scan: {st['proud_now']:.1f} m2.")
         out.append(red)
         if st["c4"] > 0.5:
@@ -297,8 +363,7 @@ def noise_line(res):
 
 def _band_rows(res, cfg):
     """[(label, colour, before m2, now m2)] per C-F band in the compared area, big cut first."""
-    inner, colours = (cfmap.read_tcf(cfg["tcf"], cfg.get("tcf_keep_top", False)) if cfg.get("tcf")
-                      else cfmap.DEFAULT_BANDS)
+    inner, colours = cfmap.resolve_bands(cfg, res.get("zone_single"))
     a = res["cell"] ** 2
     before, now = np.zeros(len(colours)), np.zeros(len(colours))
     for w in res["walls"].values():
@@ -306,10 +371,11 @@ def _band_rows(res, cfg):
         before += np.bincount(np.digitize(-w["prev"][m], inner), minlength=len(colours)) * a
         now += np.bincount(np.digitize(-w["new"][m], inner), minlength=len(colours)) * a
     rows = []
+    b_lbl = lambda v: "0.000" if abs(v) < 1e-9 else cfmap.cf_label(v)
     for i, c in enumerate(colours):
-        lab = (f"MORE THAN {cfmap.cf_label(inner[0])}" if i == 0 else
-               f"MORE THAN {cfmap.cf_label(inner[-1])}" if i == len(inner) else
-               f"{cfmap.cf_label(inner[i - 1])} TO {cfmap.cf_label(inner[i])}")
+        lab = (f"MORE THAN {b_lbl(inner[0])}" if i == 0 else
+               f"MORE THAN {b_lbl(inner[-1])}" if i == len(inner) else
+               f"{b_lbl(inner[i - 1])} TO {b_lbl(inner[i])}")
         rows.append((lab, cfmap.as_drawn(c), before[i], now[i]))
     return rows
 
@@ -324,7 +390,8 @@ def _draw_change_map(ax, w, res, cfg):
     if (code == 5).any():
         ax.contourf(X, Y, (code == 5).astype(float), levels=[0.5, 1.5], colors="none", hatches=["////"], zorder=2)
     # where this scan's C-F sheet is red (cut > proud): solid red outline, so the red tile can be found on the map
-    red_now = w["inside"] & (np.nan_to_num(w["new"], nan=-9.0) > res["proud"])
+    p_arr = w.get("proud", res["proud"])
+    red_now = w["inside"] & (np.nan_to_num(w["new"], nan=-9.0) > p_arr)
     if red_now.any():
         ax.contour(X, Y, red_now.astype(float), levels=[0.5], colors="#d83f3f", linewidths=1.6, zorder=6)
     tri = w["tri"]
@@ -393,22 +460,23 @@ def cover_page(res, cfg, pdf_path, project=None, logo=None, drawing_no=""):
     tot = lambda k: sum(w["stats"][k] for w in walls)
     comp = tot("compared")
     pc = lambda v: f"{100 * v / comp:.0f}% OF COMPARED AREA" if comp else "-"
-    prd = res["proud"]
+    red_short = _red_short(res)
     red_before = tot("proud_before")
     # red now over the whole scan, the number the C-F sheet's legend shows (proud_now is the compared area only)
-    red_now = sum((w["inside"] & (np.nan_to_num(w["new"], nan=-9.0) > prd)).sum() for w in walls) * res["cell"] ** 2
+    red_now = sum((w["inside"] & (np.nan_to_num(w["new"], nan=-9.0) > w.get("proud", res["proud"]))).sum()
+                  for w in walls) * res["cell"] ** 2
     tiles = [
         (f"{tot('c1'):.1f} m2", f"ROCK REMOVED > {res['noise']:.2f} m", pc(tot("c1")), CLASSES[0][2], "white"),
         (f"{tot('c3'):.0f} m2", f"NO MEASURABLE CHANGE (+/-{res['noise']:.2f} m)", pc(tot("c3")), CLASSES[1][2], DARK),
-        (f"{tot('red_out'):.1f} m2", f"CAME OUT OF THE RED (CUT > {prd:.3f} m)",
+        (f"{tot('red_out'):.1f} m2", f"CAME OUT OF THE RED ({red_short})",
          f"OF {red_before:.1f} m2 RED IN THE EARLIER SCANS", "#ffffff", DARK)
         if red_before >= 0.05 else
-        ("NONE", "NOTHING RED IN EARLIER SCANS", f"(NO CUT > {prd:.3f} m IN THE COMPARED AREA)", "#ffffff", DARK),
-        (f"{red_now:.1f} m2", "RED NOW: STILL TO CUT > %.3f m" % prd,
+        ("NONE", "NOTHING RED IN EARLIER SCANS", f"(NO {red_short} IN THE COMPARED AREA)", "#ffffff", DARK),
+        (f"{red_now:.1f} m2", f"RED NOW: STILL TO CUT ({red_short})",
          f"{tot('red_still'):.1f} m2 ALSO RED BEFORE + {max(red_now - tot('red_still'), 0):.1f} m2 NEW",
          "#d83f3f", "white")
         if red_now >= 0.05 else
-        ("NONE", "NO RED ON THIS SCAN", f"NOTHING MORE THAN {prd:.3f} m TO CUT", "#dcfce7", DARK),
+        ("NONE", "NO RED ON THIS SCAN", f"NO {red_short}", "#dcfce7", DARK),
     ]
     hl = textwrap.wrap(headline(res), 90)
     for i, t in enumerate(hl[:2]):
@@ -450,7 +518,7 @@ def cover_page(res, cfg, pdf_path, project=None, logo=None, drawing_no=""):
         low = min(low, ax.get_position().y0)
     handles = [Patch(fc=c, ec="0.5", lw=0.5, hatch="////" if code == 5 else None,
                      label=t.format(noise=res["noise"])) for code, t, c in CLASSES]
-    handles += [plt.Line2D([], [], color="#d83f3f", lw=1.6, label=f"RED ON THIS SCAN'S C-F MAP (CUT > {prd:.3f} m)"),
+    handles += [plt.Line2D([], [], color="#d83f3f", lw=1.6, label=f"RED ON THIS SCAN'S C-F MAP ({_red_legend(res)})"),
                 plt.Line2D([], [], color="#111827", ls="--", lw=0.8, label="AREA COMPARED WITH EARLIER SCAN YYMMDD"),
                 plt.Line2D([], [], color=cfmap.OUTLINE_C, lw=0.8, label="OUTLINE OF THIS SCAN")]
     fig.legend(handles=handles, loc="upper left", bbox_to_anchor=(0.03, max(low - 0.035, leg_min_y)), ncol=2, fontsize=7,
@@ -470,8 +538,10 @@ def cover_page(res, cfg, pdf_path, project=None, logo=None, drawing_no=""):
     # before / now by C-F band
     rows = _band_rows(res, cfg)
     y_tab = min(y - 0.02, 0.55)
-    W.text(rx, y_tab, "C-F IN THE COMPARED AREA: EARLIER SCAN vs THIS SCAN (m2)", fontsize=9, fontweight="bold",
-           color=NAVY)
+    bt = "C-F IN THE COMPARED AREA: EARLIER SCAN vs THIS SCAN (m2)"
+    if res.get("proud_mixed"):
+        bt += " (DEFAULT SCALE)"
+    W.text(rx, y_tab, bt, fontsize=8.5 if res.get("proud_mixed") else 9, fontweight="bold", color=NAVY)
     bh = min(0.24, y_tab - 0.27)
     bx = fig.add_axes([rx + 0.115, y_tab - 0.012 - bh, 0.215, bh])
     yy = np.arange(len(rows))[::-1]

@@ -132,3 +132,38 @@ def test_narrow_scan_legend_clears_notes(tmp_path):
         assert leg_rects and notes_rects
         # PDF y increases downward: bottom of last legend row must be strictly above top of NOTES heading
         assert leg_rects[0].y1 < notes_rects[0].y0 - 4.0
+
+
+def test_zones_proud_threshold_in_cfchange(tmp_path):
+    rxl = tmp_path / "test.rxl"
+    rxl.write_text(rxl_text())
+    # Uniform 0.15 m cut across 20..40: outside zone (proud=0.300) NOT red; inside zone 30..40 (proud=0.0) IS red
+    p_old, p_new = tmp_path / "260101-scan.csv", tmp_path / "260102-scan.csv"
+    grid = [(s, z) for s in np.arange(20, 40.1, 0.8) for z in np.arange(205, 213.1, 0.8)]
+    write_scan(p_old, [wall_point(s, z, "R", 0.15) for s, z in grid])
+    write_scan(p_new, [wall_point(s, z, "R", 0.15) for s, z in grid])
+    os.utime(p_old, (1, 1))
+    zones = [{"name": "STRUCTURE", "start": 30.0, "end": 40.0, "proud": 0.0,
+              "bands": {"breaks": [-0.3, -0.1, 0.0, 0.1, 0.3],
+                        "colors": ["#990000", "#ff0000", "#ff6600", "#ffffff", "#00ac00", "#0000ff"]}}]
+    cfg_mix = {"alignment": str(rxl), "engine": "section", "wall_names": {"R": "EAST"}, "zones": zones}
+    res = cfchange.compare(cfg_mix, [p_new], [p_old], quiet=True)
+    assert res["proud_mixed"] is True and res["proud_range"] == (0.0, 0.3)
+    st = res["walls"]["R"]["stats"]
+    # Half the wall (30..40) is red under 0-underbreak; the 20..30 half is not red under 0.300
+    assert 0.35 * st["compared"] < st["proud_now"] < 0.65 * st["compared"]
+    pdf = cfchange.cover_page(res, cfchange.cfmap.load_config(cfg_mix), tmp_path / "mix_cover.pdf")
+    assert pdf.exists() and pdf.stat().st_size > 10_000
+
+    # Scan completely inside the 0-underbreak zone
+    p_in_old, p_in_new = tmp_path / "260101-in.csv", tmp_path / "260102-in.csv"
+    g_in = [(s, z) for s in np.arange(31, 39.1, 0.8) for z in np.arange(205, 213.1, 0.8)]
+    write_scan(p_in_old, [wall_point(s, z, "R", 0.15) for s, z in g_in])
+    write_scan(p_in_new, [wall_point(s, z, "R", 0.15) for s, z in g_in])
+    os.utime(p_in_old, (1, 1))
+    res_in = cfchange.compare(cfg_mix, [p_in_new], [p_in_old], quiet=True)
+    assert res_in["proud_mixed"] is False and res_in["proud"] == 0.0
+    assert res_in["zone_single"]["name"] == "STRUCTURE"
+    assert res_in["walls"]["R"]["stats"]["proud_now"] == res_in["walls"]["R"]["stats"]["compared"]
+    assert "0 underbreak" in " ".join(cfchange.summary_lines(res_in))
+    cfchange.cover_page(res_in, cfchange.cfmap.load_config(cfg_mix), tmp_path / "in_cover.pdf")

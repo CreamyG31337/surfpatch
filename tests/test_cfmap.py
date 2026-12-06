@@ -247,3 +247,47 @@ def test_cloudcompare_engine_matches_truth(site, tmp_path):
     assert r["engine"] == "cloudcompare" and r["check_max_diff"] < 2e-3
     d = read_dist(tmp_path / "out" / "261113-TEST distances.csv")
     assert max(abs(float(d[k]["dist"]) - truth[k]) for k in truth) < 2e-3
+
+
+def test_zones_split_windows_and_apply_own_bands(site, tmp_path):
+    cfg, scan, _ = site
+    zero_bands = {
+        "breaks": [-0.3, -0.1, 0.0, 0.1, 0.2, 0.3],
+        "colors": ["#990000", "#ff0000", "#ff6600", "#ffffff", "#00ac00", "#1c8dff", "#0000ff"],
+    }
+    zones = [{"name": "STRUCTURE", "start": "0+025", "end": 35.0, "bands": zero_bands,
+              "proud": 0.0, "note": "STRUCTURE ZONE: 0 UNDERBREAK ALLOWED."}]
+    r = cfmap.run(dict(cfg, engine="section", sheet_length=40, zones=zones), [scan], tmp_path / "z", build_sheet=False)
+    # 3 sheets per wall: 20..25 (default), 25..35 (STRUCTURE), 35..40 (default)
+    assert len(r["walls"]) == 6
+    assert [w["zone"] for w in r["walls"]] == [None, "STRUCTURE", None, None, "STRUCTURE", None]
+    job = json.loads((tmp_path / "z" / "261113-TEST C-F MAP - sheet.json").read_text())
+    # Middle page (STRUCTURE) uses 0.000 break and carries the zone note & title tag
+    p_out, p_str = job["pages"][0], job["pages"][1]
+    assert "0.000" in p_str["legend"][0]["breaks"]
+    assert "0.000" not in p_out["legend"][0]["breaks"]
+    assert "STRUCTURE" in p_str["title"] and "STRUCTURE" not in p_out["title"]
+    assert any("0 UNDERBREAK" in n for n in p_str.get("notes", []))
+    assert "notes" not in p_out
+
+    # Overlapping zones on the same side must fail fast
+    with pytest.raises(ValueError, match="overlapping"):
+        cfmap.load_config(dict(cfg, zones=[{"name": "A", "start": 10, "end": 30},
+                                           {"name": "B", "start": 25, "end": 40}]))
+
+    # noise_buffer > 0 shifts the 0.0 break to -noise_buffer, raises proud=0 to noise_buffer, and adds a sheet note
+    z_buf = [{"name": "STRUCTURE", "start": 25.0, "end": 35.0, "bands": zero_bands,
+              "proud": 0.0, "noise_buffer": 0.03}]
+    loaded = cfmap.load_config(dict(cfg, zones=z_buf))
+    assert loaded["zones"][0]["proud"] == 0.03
+    assert cfmap.resolve_bands(loaded, loaded["zones"][0])[0] == [-0.3, -0.1, -0.03, 0.1, 0.2, 0.3]
+    cfmap.run(dict(cfg, engine="section", sheet_length=40, zones=z_buf), [scan], tmp_path / "zb", build_sheet=False)
+    job_b = json.loads((tmp_path / "zb" / "261113-TEST C-F MAP - sheet.json").read_text())
+    p_str_b = job_b["pages"][1]
+    assert "0.030 C" in p_str_b["legend"][0]["breaks"] and "0.000" not in p_str_b["legend"][0]["breaks"]
+    assert any("SCAN NOISE BUFFER: 0.030 m (30 mm)" in n for n in p_str_b.get("notes", []))
+    # noise_buffer >= next cut break or negative must fail fast
+    with pytest.raises(ValueError):
+        cfmap.load_config(dict(cfg, zones=[{"name": "BAD", "start": 25, "end": 35, "bands": zero_bands, "noise_buffer": 0.15}]))
+    with pytest.raises(ValueError):
+        cfmap.load_config(dict(cfg, zones=[{"name": "NEG", "start": 25, "end": 35, "noise_buffer": -0.01}]))

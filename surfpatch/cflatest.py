@@ -241,10 +241,8 @@ def map_config(cfg, won, kept_sz, scans):
         if lat.get(k):
             sheet[k] = lat[k]
     sheet["notes"] = list(sheet.get("notes", [])) + [
-        "SCANS STACKED NEWEST FIRST: EACH SPOT USES THE NEWEST SCAN COVERING IT. DASHED OUTLINE = ONE SCAN'S AREA, "
-        "LABEL = SCAN DATE YYMMDD = START OF THE SCAN FILE NAME. ROCK CHANGED AFTER THAT DATE IS NOT SHOWN.",
-        "COLOURS ARE BLENDED BETWEEN NEIGHBOURING POINTS. WHERE TWO SCANS MEET (DASHED LINES) THE BLEND MIXES BOTH "
-        "SCANS, SO THE EDGE OF A SCAN CAN SHOW A DIFFERENT COLOUR HERE THAN ON THAT SCAN'S OWN REPORT."]
+        "NEWEST SCAN WINS AT EACH SPOT; DASHED OUTLINE = SCAN AREA (LABEL = YYMMDD, START OF FILE NAME). LATER ROCK CHANGES NOT SHOWN.",
+        "COLOURS BLEND BETWEEN NEIGHBOURING POINTS ACROSS SCAN SEAMS (DASHED LINES) AND MAY DIFFER FROM SINGLE-SCAN MAPS."]
     # The composite gets the scan index cover, not a 'changes' cover; and fixed sheets on round stations
     # (no gap_split) so page numbers stay put from one issue to the next as scans are added.
     return dict(cfg, regions=regions, region_legend="SCAN AREA (DASHED), LABEL = SCAN DATE YYMMDD", sheet=sheet,
@@ -414,20 +412,25 @@ def prepend_cover_page(tb_pdf, cfg, scans, table, walls, audit, span):
     for cx, label, right in rcols:
         put(pg, cx, ry + 12.5, label, 7.2, "hebo", NAVY, right)
     ry += 18
+    row_h_r = min(22.0, max(15.0, (H - M - 255 - ry) / max(1, len(walls))))
     for i, w in enumerate(walls):
         pno = i + 2
-        if i % 2 == 1:
-            pg.draw_rect(pymupdf.Rect(rx0, ry, rx1, ry + 22), fill=(0.98, 0.985, 0.992), width=0)
-        pg.draw_line((rx0, ry + 22), (rx1, ry + 22), color=LINE, width=0.4)
+        has_zone = bool(w.get("zone"))
+        if has_zone:
+            pg.draw_rect(pymupdf.Rect(rx0, ry, rx1, ry + row_h_r), fill=(0.995, 0.955, 0.945), width=0)
+        elif i % 2 == 1:
+            pg.draw_rect(pymupdf.Rect(rx0, ry, rx1, ry + row_h_r), fill=(0.98, 0.985, 0.992), width=0)
+        pg.draw_line((rx0, ry + row_h_r), (rx1, ry + row_h_r), color=LINE, width=0.4)
         dt_txt = ", ".join(sorted(page_dates.get(pno, set()), reverse=True))
         dt_txt = dt_txt if len(dt_txt) <= 28 else dt_txt[:26] + ".."
-        vals = [(f"p. {pno}", "hebo", NAVY), (w["wall"].title(), "helv", DARK),
+        w_lbl = w["wall"].title() + ("*" if has_zone else "")
+        vals = [(f"p. {pno}", "hebo", NAVY), (w_lbl, "hebo" if has_zone else "helv", (0.70, 0.12, 0.12) if has_zone else DARK),
                 (f"{cfmap.fmt_sta(w['s0'])} to {cfmap.fmt_sta(w['s1'])}", "helv", DARK),
                 (f"{w['n']:,}", "helv", DARK), (f"{w['area']:.0f} m2", "helv", DARK), (dt_txt, "helv", SLATE)]
         for (cx, _, right), (v, f, c) in zip(rcols, vals):
-            put(pg, cx, ry + 22 * 0.67, v, 7.3, f, c, right)
-        ry += 22
-    ny = ry + 18
+            put(pg, cx, ry + row_h_r * 0.67, v, 7.3, f, c, right)
+        ry += row_h_r
+    ny = ry + 14
     notes = [
         "1. Scans are stacked newest-first by the YYMMDD scan date in the filename.",
         "   When two files share the same scan date, the newer file modified time wins.",
@@ -437,9 +440,18 @@ def prepend_cover_page(tb_pdf, cfg, scans, table, walls, audit, span):
         "   labelled with its YYMMDD scan date matching the Source Scan Files table.",
         "4. Sign convention (TBC): C (Cut) = rock inside design line (still to excavate);",
         "   F (Fill) = overbreak beyond design line. Measured square to design wall.",
-        f"5. Generated {datetime.date.today().isoformat()}  |  "
-        f"{sum(1 for r in audit if r['status'] == 'USED'):,} points mapped of {len(audit):,} audited.",
     ]
+    zlist = cfg.get("zones") or []
+    if zlist:
+        zdesc = "; ".join(f"{z.get('name', 'ZONE')} ({cfmap.fmt_sta(z['start'])} to {cfmap.fmt_sta(z['end'])})"
+                          for z in zlist)
+        notes.append(f"5. *Highlighted pages = separate tolerance zone(s) with own colour scale:")
+        notes.append(f"   {zdesc}.")
+        notes.append(f"6. Generated {datetime.date.today().isoformat()}  |  "
+                     f"{sum(1 for r in audit if r['status'] == 'USED'):,} points mapped of {len(audit):,} audited.")
+    else:
+        notes.append(f"5. Generated {datetime.date.today().isoformat()}  |  "
+                     f"{sum(1 for r in audit if r['status'] == 'USED'):,} points mapped of {len(audit):,} audited.")
     pg.draw_rect(pymupdf.Rect(rx0, ny, rx1, ny + 34 + len(notes) * 14.5 + 10), color=LINE, fill=LIGHT_BG, width=0.7)
     put(pg, rx0 + 10, ny + 18, "HOW THIS COMPOSITE WAS BUILT", 8.5, "hebo", NAVY)
     ty = ny + 34

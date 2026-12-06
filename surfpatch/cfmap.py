@@ -50,6 +50,13 @@ Config (JSON), all keys optional except "alignment":
                  above_top_legend / above_top_text: legend line / in-map label of that hatch (e.g. to name the
                  design that applies above the wall top)
   tcf_keep_top   true = keep the .tcf's last value as a break, coloured above with its colour (TBC's purple)
+  zones          optional list of station zones with their own colour scale / tolerance and dedicated sheet(s)
+                 (sheets never mix two zones): [{"name": "STRUCTURE", "start": -19.95, "end": 17.23,
+                 "side": "L"|"R" (optional), "tcf": path or "bands": {"breaks": [...], "colors": [...]},
+                 "tcf_keep_top": bool, "proud": 0.0 (cut threshold m for cfchange cover),
+                 "noise_buffer": 0.0 (optional m buffer on cut side; shifts a 0.0 break to -noise_buffer,
+                 raises proud=0 to noise_buffer, and adds a sheet note), "title": "...", "subtitle": "...", "note": "..."}]
+  proud          m; default cut threshold for "red" on cfchange cover outside any zone (default 0.300)
   engine         "cloudcompare", "section" or "auto"
   sheet          sheetwrap job values (project, datum, drawn_by, logo, extends, sheet_size, ...); "title" may use
                  {wall}; "notes" are added after the standard notes, {scan} and {design} are filled in
@@ -86,7 +93,7 @@ DEFAULTS = {"wall_names": {"L": "LEFT", "R": "RIGHT"}, "tcf": None,
             "max_edge": 3.0, "toe_margin": 0.3, "max_dist": 3.0, "thin_cell": "auto", "label_cell": "auto",
             "label_halo": "auto",
             "sheet_length": 40.0, "fade_overlap": True, "dividers": [], "above_top_margin": None,
-            "gap_split": None, "history": None, "engine": "auto", "sheet": {}}
+            "gap_split": None, "history": None, "zones": [], "proud": 0.300, "engine": "auto", "sheet": {}}
 
 
 # ---------------------------------------------------------------- colours, labels
@@ -107,6 +114,57 @@ def read_tcf(path, keep_top=False):
     return [v[0] for v in vals[1:-1]], [v[1] for v in vals[:-1]]
 
 
+
+
+def _parse_color(c):
+    """Hex '#rrggbb' or (r, g, b) in 0..1 or 0..255 -> (r, g, b) floats in 0..1."""
+    if isinstance(c, str):
+        h = c.lstrip("#")
+        if len(h) != 6:
+            raise ValueError(f"invalid hex colour {c!r}")
+        return tuple(int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    rgb = tuple(float(x) for x in c)
+    if len(rgb) != 3:
+        raise ValueError(f"invalid RGB colour {c!r}")
+    return tuple(x / 255.0 for x in rgb) if max(rgb) > 1.0 else rgb
+
+
+def resolve_bands(cfg, zone=None):
+    """(inner breaks, colours) for a sheet: zone's tcf/bands if set, else cfg's tcf, else DEFAULT_BANDS.
+    If zone has noise_buffer > 0 and a 0.0 break, that break is shifted to -noise_buffer."""
+    if zone:
+        nb = float(zone.get("noise_buffer") or 0.0)
+        if zone.get("tcf"):
+            breaks, colors = read_tcf(zone["tcf"], zone.get("tcf_keep_top", cfg.get("tcf_keep_top", False)))
+        elif zone.get("bands"):
+            b = zone["bands"]
+            breaks = [float(x) for x in b["breaks"]]
+            colors = [_parse_color(c) for c in b["colors"]]
+            if len(colors) != len(breaks) + 1:
+                raise ValueError(f"zone {zone.get('name', '')!r}: len(colors) must be len(breaks) + 1")
+        else:
+            breaks, colors = (read_tcf(cfg["tcf"], cfg.get("tcf_keep_top", False)) if cfg.get("tcf") else DEFAULT_BANDS)
+            breaks = list(breaks)
+        if nb > 0:
+            breaks = [-nb if abs(x) < 1e-9 else x for x in breaks]
+        if any(breaks[i] >= breaks[i + 1] for i in range(len(breaks) - 1)):
+            raise ValueError(f"zone {zone.get('name', '')!r}: breaks must be strictly increasing (check noise_buffer)")
+        return breaks, colors
+    return read_tcf(cfg["tcf"], cfg.get("tcf_keep_top", False)) if cfg.get("tcf") else DEFAULT_BANDS
+
+
+def zones_for_side(cfg, side=None):
+    """Sorted zones from cfg['zones'] that apply to `side` (or all zones when side is None)."""
+    return sorted([z for z in (cfg.get("zones") or []) if side is None or not z.get("side") or z["side"] == side],
+                  key=lambda z: z["start"])
+
+
+def zone_for(cfg, station, side=None):
+    """Zone dict covering `station` on `side`, or None."""
+    for z in zones_for_side(cfg, side):
+        if z["start"] - 1e-9 <= station <= z["end"] + 1e-9:
+            return z
+    return None
 
 
 def cf_label(v):
@@ -540,7 +598,8 @@ def map_page(pdf, design, s, Z, d, side, cfg, bands, window=None, above=None):
     keep = range(min(used), max(used) + 1)
     bar = {"kind": "colorbar", "top": "FILLS", "bottom": "CUTS",
            "bands": [{"color": as_drawn(colours[i]), "text": f"{areas[i]:.1f} m2"} for i in reversed(keep)],
-           "breaks": [f"{abs(levels[i]):.3f} {'C' if levels[i] < 0 else 'F'}" for i in reversed(keep) if i > keep[0]]}
+           "breaks": ["0.000" if abs(levels[i]) < 1e-9 else f"{abs(levels[i]):.3f} {'C' if levels[i] < 0 else 'F'}"
+                      for i in reversed(keep) if i > keep[0]]}
     return {"bar": bar, "area": float(areas.sum()), "toe_shown": toe_shown,
             "overlap_faded": fade_lo or fade_hi,
             "dividers": dividers_shown + regions_shown + ([above_shown] if above_shown else []),
@@ -610,18 +669,38 @@ def sheet_job(cfg, design, scan_names, pages, map_pdf, out_pdf, stem=""):
                            "label": "MATCHLINE (DASHED): FADED AREA SHOWN ON ADJACENT SHEET"})
         for div_leg in info.get("dividers") or []:
             legend.append(div_leg)
-        job["pages"].append({
+        z = p.get("_zone")
+        z_name = z.get("name", "") if z else ""
+        if z and z.get("title"):
+            pg_title = z["title"].format(wall=p["wall"], zone=z_name) + f"\nSTA {rng}"
+        elif z_name:
+            pg_title = title.format(wall=p["wall"]) + f" ({z_name})\nSTA {rng}"
+        else:
+            pg_title = title.format(wall=p["wall"]) + f"\nSTA {rng}"
+        sub = (z["subtitle"] if z and z.get("subtitle") else
+               "UNROLLED ALONG CL, LOOKING AT THE WALL FROM THE CHANNEL  -  VE 1.0")
+        page_dict = {
             "source_page": i,
-            "title": title.format(wall=p["wall"]) + f"\nSTA {rng}",
+            "title": pg_title,
             "wall_name": f"{p['wall']} ({'LEFT' if p['side'] == 'L' else 'RIGHT'}) WALL",
             "holes": f"{p['n']} POINTS, {info['area']:.1f} m2",
             "station": rng,
             "offset": f"{lr} {p['o0']:.1f} TO {p['o1']:.1f} m",
             "elevation": f"SCAN EL. {p['z0']:.1f} TO {p['z1']:.1f}",
-            "views": [{"title": f"C-F MAP - {p['wall']} WALL",
-                       "subtitle": "UNROLLED ALONG CL, LOOKING AT THE WALL FROM THE CHANNEL  -  VE 1.0"}],
+            "views": [{"title": f"C-F MAP - {p['wall']} WALL" + (f" ({z_name})" if z_name else ""),
+                       "subtitle": sub}],
             "legend": legend,
-        })
+        }
+        z_notes = []
+        if z and z.get("note"):
+            z_notes += [z["note"]] if isinstance(z["note"], str) else list(z["note"])
+        nb = float(z.get("noise_buffer") or 0.0) if z else 0.0
+        if nb > 0:
+            z_notes.append(f"SCAN NOISE BUFFER: {nb:.3f} m ({nb * 1000:.0f} mm) APPLIED ON THE CUT SIDE FOR SCAN "
+                           f"SCATTER; CUTS <= {nb:.3f} m SHOWN IN THE ON-GRADE BAND.")
+        if z_notes:
+            page_dict["notes"] = job["notes"] + [n.format(scan=scan, design=design.rxl.name) for n in z_notes]
+        job["pages"].append(page_dict)
     return job
 
 
@@ -645,9 +724,8 @@ def windows(s, length, align):
     return [tuple(w) for w in out]
 
 
-def plan_windows(s, cfg):
-    """Sheet windows for stations s: windows() as before, or with cfg["gap_split"] separate stretches split on gaps
-    and long stretches cut into equal sheets on minor_sta stations."""
+def _plan_segment(s, cfg):
+    """Window a single contiguous zone segment using windows() or gap_split."""
     length, gap = cfg["sheet_length"], cfg.get("gap_split")
     if not gap:
         return windows(s, length, cfg["grid"]["major_sta"])
@@ -661,6 +739,44 @@ def plan_windows(s, cfg):
         out += [(cuts[i], cuts[i + 1]) for i in range(n) if cuts[i + 1] > cuts[i]]
     return out
 
+
+def plan_windows(s, cfg, side=None):
+    """Sheet windows for stations s: split at cfg['zones'] boundaries first (so zones never share a sheet),
+    then apply windows() or cfg['gap_split'] inside each segment."""
+    zs = zones_for_side(cfg, side)
+    if not zs:
+        return _plan_segment(s, cfg)
+    s = np.asarray(s, float)
+    segs = []
+    cur = -np.inf
+    for z in zs:
+        if z["start"] > cur:
+            segs.append((cur, z["start"], None))
+        segs.append((z["start"], z["end"], z))
+        cur = z["end"]
+    segs.append((cur, np.inf, None))
+    out = []
+    for a, b, z in segs:
+        if z is not None:
+            m = (s >= a) & (s <= b)
+        else:
+            m = (s > a) & (s < b)
+        if m.sum() < 3:
+            continue
+        sub = _plan_segment(s[m], cfg)
+        if not sub:
+            continue
+        # Snap window edges that meet a zone boundary when scan points also exist past that boundary
+        wa0, wb0 = sub[0]
+        if np.isfinite(a) and (s < a).any():
+            wa0 = float(a)
+        sub[0] = (wa0, wb0)
+        wa1, wb1 = sub[-1]
+        if np.isfinite(b) and (s > b).any():
+            wb1 = float(b)
+        sub[-1] = (wa1, wb1)
+        out += [(wa, wb) for wa, wb in sub if wb > wa]
+    return out
 
 
 def load_config(path_or_dict):
@@ -679,6 +795,31 @@ def load_config(path_or_dict):
         out["walls"] = {k: rel(v) for k, v in out["walls"].items()}
     if out.get("history") and out["history"].get("folder"):
         out["history"] = {**out["history"], "folder": rel(out["history"]["folder"])}
+    zones = []
+    for raw in out.get("zones") or []:
+        z = dict(raw)
+        a = float(z["start"]) if isinstance(z["start"], (int, float)) else parse_sta(str(z["start"]))
+        b = float(z["end"]) if isinstance(z["end"], (int, float)) else parse_sta(str(z["end"]))
+        if a == b:
+            raise ValueError(f"zone {z.get('name', '')!r}: start and end stations are equal ({a})")
+        z["start"], z["end"] = (a, b) if a < b else (b, a)
+        nb = float(z.get("noise_buffer") or 0.0)
+        if nb < 0:
+            raise ValueError(f"zone {z.get('name', '')!r}: noise_buffer must be >= 0")
+        z["noise_buffer"] = nb
+        if nb > 0 and z.get("proud") is not None and abs(float(z["proud"])) < 1e-9:
+            z["proud"] = nb
+        if z.get("tcf"):
+            z["tcf"] = rel(z["tcf"])
+        if z.get("bands") or nb > 0:
+            resolve_bands(out, z)                       # validate early
+        zones.append(z)
+    for i, z1 in enumerate(zones):
+        for z2 in zones[i + 1:]:
+            same_side = not z1.get("side") or not z2.get("side") or z1["side"] == z2["side"]
+            if same_side and z1["start"] < z2["end"] - 1e-9 and z2["start"] < z1["end"] - 1e-9:
+                raise ValueError(f"overlapping zones: {z1.get('name')!r} and {z2.get('name')!r}")
+    out["zones"] = zones
     return out
 
 
@@ -750,7 +891,6 @@ def run(cfg, scans, out_dir, name=None, order="PNEZD", download=False, build_she
                         "" if np.isnan(d_sec[i]) else round(d_sec[i], 3),
                         "ABOVE DESIGN WALL TOP" if above[i] else ""])
 
-    bands = read_tcf(cfg["tcf"], cfg.get("tcf_keep_top", False)) if cfg.get("tcf") else DEFAULT_BANDS
     wall_plans = []
     for sd in ("L", "R"):
         k = ok & (side == sd)
@@ -762,7 +902,7 @@ def run(cfg, scans, out_dir, name=None, order="PNEZD", download=False, build_she
             cell = 0.1 if k.sum() > 20000 else 0
         if cell:
             ss, zz, dd = thin(ss, zz, dd, cell)
-        wins = [(wa, wb) for wa, wb in plan_windows(ss, cfg)
+        wins = [(wa, wb) for wa, wb in plan_windows(ss, cfg, side=sd)
                 if ((ss >= wa - 2 * cfg["max_edge"]) & (ss <= wb + 2 * cfg["max_edge"])).sum() >= 3
                 and (k & (s >= wa) & (s <= wb)).sum() >= 1]
         if wins:
@@ -776,6 +916,8 @@ def run(cfg, scans, out_dir, name=None, order="PNEZD", download=False, build_she
     with PdfPages(map_pdf) as pdf:
         for sd, k, ss, zz, dd, wins in wall_plans:
             for wa, wb in wins:
+                z_cfg = zone_for(cfg, 0.5 * (wa + wb), side=sd)
+                bands = resolve_bands(cfg, z_cfg)
                 near = (ss >= wa - 2 * cfg["max_edge"]) & (ss <= wb + 2 * cfg["max_edge"])
                 kin = k & (s >= wa) & (s <= wb)
                 ka = above & (side == sd) & (s >= wa - 2 * cfg["max_edge"]) & (s <= wb + 2 * cfg["max_edge"])
@@ -785,6 +927,7 @@ def run(cfg, scans, out_dir, name=None, order="PNEZD", download=False, build_she
                 if nc:
                     print(f"  labels {fmt_sta(wa)}..{fmt_sta(wb)}: {nl} of {nc} placed ({nld} on leaders)")
                 pages.append({"side": sd, "wall": cfg["wall_names"].get(sd, sd), "info": info,
+                              "zone": z_cfg.get("name") if z_cfg else None, "_zone": z_cfg,
                               "n": int(kin.sum()), "s0": float(s[kin].min()), "s1": float(s[kin].max()),
                               "o0": float(np.abs(o[kin]).min()), "o1": float(np.abs(o[kin]).max()),
                               "z0": float(P[kin, 2].min()), "z1": float(P[kin, 2].max()), "engine": engine,
@@ -807,5 +950,5 @@ def run(cfg, scans, out_dir, name=None, order="PNEZD", download=False, build_she
     return {"engine": engine, "points": len(P), "used": int(ok.sum()), "above_top": int(above.sum()),
             "check_max_diff": check, "changes": changes,
             "views": map_pdf, "job": job_path, "sheet": out_pdf if built else None,
-            "walls": [{k: v for k, v in p.items() if k != "info"} | {"area": p["info"]["area"],
-                                                                     "bands": p["info"]["bands"]} for p in pages]}
+            "walls": [{k: v for k, v in p.items() if k not in ("info", "_zone")} | {"area": p["info"]["area"],
+                                                                                   "bands": p["info"]["bands"]} for p in pages]}
