@@ -110,7 +110,8 @@ python -m surfpatch seccheck --styles SHEET.pdf [--page N]                      
 
 ### `volreport` job-file schema
 
-Relative paths resolve against the JSON file's directory. Example (synthetic local coordinates):
+Relative paths resolve against the JSON file's directory. `page_size` is `"letter"` (8.5x11 portrait, default) or
+`"11x17"` (17x11 landscape; the summary page puts the locator map beside the text). Example (synthetic local coordinates):
 
 ```json
 {
@@ -123,6 +124,7 @@ Relative paths resolve against the JSON file's directory. Example (synthetic loc
   "crs_note": "LOCAL GRID",
   "logo": "${COMPANY_LOGO}",
   "base_label": "trench bottom",
+  "page_size": "letter",
   "ortho": {
     "image": "ortho.jpg",
     "cache": "ortho_crop.jpg",

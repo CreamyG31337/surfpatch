@@ -311,8 +311,19 @@ def _draw_locator(fig, rect, boundary, corridor, ortho_loader, step=50.0):
     maputil.north_arrow(ax, size_in=0.55, corner="upper right", label="", background_alpha=0.0)
 
 
+PAGE_SIZES = {"letter": (8.5, 11.0), "11x17": (17.0, 11.0)}   # job "page_size": letter portrait | 11x17 landscape
+
+
+def page_figsize(page_size="letter"):
+    """Figure size (in) for a job's "page_size"."""
+    try:
+        return PAGE_SIZES[str(page_size).lower()]
+    except KeyError:
+        raise ValueError(f"page_size must be one of {sorted(PAGE_SIZES)}, not {page_size!r}") from None
+
+
 def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date=None,
-               s_sec=None, plan_step=5.0, half_width=4.5):
+               s_sec=None, plan_step=5.0, half_width=4.5, figsize=(8.5, 11)):
     import matplotlib.pyplot as plt
     import matplotlib.tri as mtri
 
@@ -323,7 +334,7 @@ def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date
     half = max(float(np.ptp(boundary[:, 0])), float(np.ptp(boundary[:, 1]))) / 2.0 + 8.0
     fg = "white" if img is not None else "0.15"
 
-    fig = plt.figure(figsize=(8.5, 11))
+    fig = plt.figure(figsize=figsize)
     ax = fig.add_axes([0.08, 0.2, 0.84, 0.65])
     if img is not None:
         oe0, oe1, on0, on1 = ext
@@ -408,7 +419,8 @@ def _draw_design(ax, design, s, corridor, zs):
 
 
 def _section_page(pdf, s, Pb, Fb, Pt, Ft, boundary, corridor, base_spec, resolve_report,
-                  field=None, base_dir=None, design=None, base_label="trench bottom", half_width=4.5, label="A"):
+                  field=None, base_dir=None, design=None, base_label="trench bottom", half_width=4.5, label="A",
+                  figsize=(8.5, 11)):
     import matplotlib.pyplot as plt
 
     offs = np.linspace(-half_width, half_width, 901)
@@ -419,7 +431,7 @@ def _section_page(pdf, s, Pb, Fb, Pt, Ft, boundary, corridor, base_spec, resolve
     zb[~in_bnd] = np.nan
     zt[~in_bnd] = np.nan
 
-    fig = plt.figure(figsize=(8.5, 11))
+    fig = plt.figure(figsize=figsize)
     ax = fig.add_axes([0.1, 0.3, 0.82, 0.55])
     zs = [zb, zt]
     ax.fill_between(offs, zb, zt, where=np.isfinite(zb) & np.isfinite(zt) & (zt > zb),
@@ -618,35 +630,44 @@ def build_report(job, rep, corridor, out_dir, field=None, ortho_loader=None, sur
     loc_step = float(job.get("locator_step", 50.0))
     base_label = rep.get("base_label", job.get("base_label", "trench bottom"))
 
+    figsize = page_figsize(job.get("page_size", "letter"))
+    wide = figsize[0] > figsize[1]
+
+    def xf(f):          # text columns keep their letter-page position in inches; landscape puts the map beside them
+        return f * 8.5 / figsize[0]
+
     with PdfPages(out) as pdf:
         # Page 1: summary + locator
-        fig = plt.figure(figsize=(8.5, 11))
-        fig.text(0.08, 0.93, title, fontsize=15, weight="bold")
-        fig.text(0.08, 0.905, sub_line, fontsize=11)
-        fig.text(0.08, 0.885, date_line, fontsize=9, color="0.3")
+        fig = plt.figure(figsize=figsize)
+        fig.text(xf(0.08), 0.93, title, fontsize=15, weight="bold")
+        fig.text(xf(0.08), 0.905, sub_line, fontsize=11)
+        fig.text(xf(0.08), 0.885, date_line, fontsize=9, color="0.3")
         y = 0.83
         for k, v in lines:
-            fig.text(0.08, y, k, fontsize=10, weight="bold")
-            fig.text(0.3, y, v, fontsize=10)
+            fig.text(xf(0.08), y, k, fontsize=10, weight="bold")
+            fig.text(xf(0.3), y, v, fontsize=10)
             y -= 0.027
         y -= 0.02
         if stamp:
-            fig.text(0.08, y, stamp, fontsize=9.5, color="firebrick")
+            fig.text(xf(0.08), y, stamp, fontsize=9.5, color="firebrick")
             y -= 0.035
-        fig.text(0.08, y, f"NET FILL = {net:.1f} m\u00b3", fontsize=12, weight="bold")
+        fig.text(xf(0.08), y, f"NET FILL = {net:.1f} m\u00b3", fontsize=12, weight="bold")
         y -= 0.045
         if top_files or bot_files:
-            fig.text(0.08, y, "Field data", fontsize=10, weight="bold")
+            fig.text(xf(0.08), y, "Field data", fontsize=10, weight="bold")
             y -= 0.022
             for role, files in (("Top (placement)", top_files), ("Bottom", bot_files)):
                 for i, (f, d) in enumerate(files):
-                    fig.text(0.08, y, role if i == 0 else "", fontsize=8.5, color="0.25")
-                    fig.text(0.3, y, fielddata.nice_date(d), fontsize=8.5)
-                    fig.text(0.47, y, f, fontsize=8.5, color="0.3")
+                    fig.text(xf(0.08), y, role if i == 0 else "", fontsize=8.5, color="0.25")
+                    fig.text(xf(0.3), y, fielddata.nice_date(d), fontsize=8.5)
+                    fig.text(xf(0.47), y, f, fontsize=8.5, color="0.3")
                     y -= 0.019
-        loc_h = max(0.12, y - 0.03 - 0.08)
-        _draw_locator(fig, [0.08, 0.08, 0.84, loc_h], boundary, corridor, ortho_loader, step=loc_step)
-        fig.text(0.08, 0.06, footer_note, fontsize=7, color="0.4")
+        if wide:        # locator to the right of the text, full height
+            loc_rect = [0.56, 0.1, 0.4, 0.78]
+        else:
+            loc_rect = [0.08, 0.08, 0.84, max(0.12, y - 0.03 - 0.08)]
+        _draw_locator(fig, loc_rect, boundary, corridor, ortho_loader, step=loc_step)
+        fig.text(xf(0.08), 0.06, footer_note, fontsize=7, color="0.4")
         pdf.savefig(fig)
         plt.close(fig)
 
@@ -660,13 +681,13 @@ def build_report(job, rep, corridor, out_dir, field=None, ortho_loader=None, sur
             if not secs or len(secs) > 26:
                 raise ValueError(f"{name}: section_station needs 1-26 stations")
         _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader,
-                   ortho_date=ortho_date, s_sec=secs, plan_step=plan_step, half_width=half_w)
+                   ortho_date=ortho_date, s_sec=secs, plan_step=plan_step, half_width=half_w, figsize=figsize)
 
         # Page 3+: cross-sections A-A, B-B, ...
         for i, st in enumerate(secs):
             _section_page(pdf, st, Pb, Fb, Pt, Ft, boundary, corridor, rep.get("base", "self"),
                           _resolve, field=field, base_dir=base_dir, design=job.get("design"),
-                          base_label=base_label, half_width=half_w, label=chr(65 + i))
+                          base_label=base_label, half_width=half_w, label=chr(65 + i), figsize=figsize)
 
     site, site_dir = load_site(base_dir)
     logo_path = _resolve_path(job.get("logo"), base_dir)

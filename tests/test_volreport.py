@@ -323,6 +323,18 @@ def test_section_station_override(tmp_path):
     assert "Page 4 of 4" in doc[3].get_text()
 
 
+def test_page_size_11x17(tmp_path):
+    job = volreport.load_job(_build_synthetic_job(tmp_path, logo_value=""))
+    job["page_size"] = "11x17"
+    res = volreport.run(job, names=["26-301 LIFT2"], out_dir=tmp_path / "o")[0]
+    doc = pymupdf.open(res["pdf"])
+    assert all((round(p.rect.width), round(p.rect.height)) == (1224, 792) for p in doc)
+    assert "NET FILL" in doc[0].get_text()
+    job["page_size"] = "A0"
+    with pytest.raises(ValueError, match="page_size"):
+        volreport.run(job, names=["26-301 LIFT2"], out_dir=tmp_path / "p")
+
+
 def test_existing_pdfs_kept_unless_overwrite(tmp_path):
     job_path = _build_synthetic_job(tmp_path, logo_value="")
     out_dir = tmp_path / "sent"
