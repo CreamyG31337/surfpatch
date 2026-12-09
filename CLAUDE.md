@@ -50,6 +50,8 @@ See README.md.
   beside the point, then rings on leaders, else dropped; priority = input order). EXPERIMENTAL: cfmap uses it only with config `"label_place": true`; the default is the
   original fixed-offset labels (user preferred their regular look on evenly spaced scans).
 - `surfpatch/maputil.py` (2026-11-27): `north_arrow`, `coord_grid`, `scale_bar` plan-view furniture (volreport uses them).
+  `north_arrow` is the standard arrow for every plan view (`rotation_deg` for rotated plans). Since 2026-12-09 it is
+  semi-transparent by default (`alpha=0.75` arrow, `background_alpha=0.35` disc); pass `alpha=1.0` for solid.
 - `surfpatch/pipes.py` (2026-11-27): `Pipe` (+ `from_segments` for analytical line/curve runs), `sweep_pipe` (miter rings
   stretched 1/cos(half bend) at vertices), `offset_segments` (concentric rail arcs), `min_pipe_clearance` (exact
   segment-segment, KD pruned), `pipes_to_dxf` (R12, polyface split under 32767), `pipes_to_landxml`.

@@ -5,14 +5,16 @@ import numpy as np
 
 
 def north_arrow(ax, size_in=0.8, corner="upper right", pad_in=0.08, label="GRID", color="#0f172a",
-                rotation_deg=0.0, background_alpha=0.82):
+                rotation_deg=0.0, background_alpha=0.35, alpha=0.75):
     """Draw a survey-style grid north arrow (split head, double ring, 'N') in a corner of a plan view.
 
-    Uses its own equal-aspect inset axes so the arrow is never stretched and renders as crisp vector
-    graphics in PDF output. Call after setting axis limits and aspect ratio.
+    This is the standard north arrow for every plan view (maps, orthophoto plans, report sheets): use it rather
+    than drawing one by hand. Uses its own equal-aspect inset axes so the arrow is never stretched and renders as
+    crisp vector graphics in PDF output. Call after setting axis limits and aspect ratio.
     rotation_deg: for a rotated plan, the direction of north on the page, counter-clockwise from straight up
     (e.g. a plan rotated by -60 deg so a channel runs left to right has north at -60). The 'N' and label stay upright.
     background_alpha: opacity of the white disc behind the arrow (0 = transparent, arrow only).
+    alpha: opacity of the arrow, rings, 'N' and label (1 = solid). Defaults keep the plan readable underneath.
     """
     from matplotlib import patheffects
     from matplotlib.patches import Circle, Polygon
@@ -62,6 +64,10 @@ def north_arrow(ax, size_in=0.8, corner="upper right", pad_in=0.08, label="GRID"
             path_effects=[patheffects.withStroke(linewidth=3.0 * k, foreground=white)])
     if label:
         na.text(*R((0, -1.02)), label, ha="center", va="center", fontsize=5.0 * k, color=color)
+    if alpha < 1.0:
+        for art in [*na.patches, *na.lines, *na.texts]:
+            if art.get_alpha() is None:          # the white disc keeps its own background_alpha
+                art.set_alpha(alpha)
     return na
 
 

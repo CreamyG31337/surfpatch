@@ -25,6 +25,12 @@ def test_map_furniture_renders_cleanly(tmp_path):
     # transparent: no background disc (only the two ring circles)
     nt = north_arrow(ax, size_in=0.6, corner="lower right", background_alpha=0.0)
     assert sum(type(p).__name__ == "Circle" for p in nt.patches) == 2
+    # default is semi-transparent: disc at background_alpha, arrow parts at alpha; alpha=1 keeps them solid
+    disc = [p for p in na.patches if type(p).__name__ == "Circle" and p.get_alpha() == 0.35]
+    assert len(disc) == 1
+    assert all(a.get_alpha() == 0.75 for a in [*na.lines, *na.texts])
+    ns = north_arrow(ax, size_in=0.6, corner="lower left", alpha=1.0)
+    assert all(a.get_alpha() is None for a in ns.lines)
     sb_len = scale_bar(ax, corner="lower left")
     assert sb_len > 0
 
