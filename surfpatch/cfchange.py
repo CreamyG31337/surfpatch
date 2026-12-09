@@ -603,7 +603,8 @@ def cover_page(res, cfg, pdf_path, project=None, logo=None, drawing_no=""):
         r = pymupdf.Rect(x0 * Wp, (1 - y0 - h_) * Hp, (x0 + w_) * Wp, (1 - y0) * Hp) + (6, 4, -6, -4)
         try:
             if str(logo).lower().endswith(".svg"):
-                ld = pymupdf.open(logo)
+                from .volreport import _open_logo_doc     # inlines CSS class colours (MuPDF ignores <style>)
+                ld = _open_logo_doc(logo)
                 pix = ld[0].get_pixmap(dpi=200, alpha=False)
                 ld.close()
                 pg.insert_image(r, stream=pix.tobytes("png"), keep_proportion=True)

@@ -359,7 +359,8 @@ def prepend_cover_page(tb_pdf, cfg, scans, table, walls, audit, span):
         pg.draw_rect(badge, color=(1, 1, 1), fill=(1, 1, 1))
         try:
             if logo_path.suffix.lower() == ".svg":
-                ldoc = pymupdf.open(logo_path)
+                from .volreport import _open_logo_doc     # inlines CSS class colours (MuPDF ignores <style>)
+                ldoc = _open_logo_doc(logo_path)
                 pix = ldoc[0].get_pixmap(dpi=200, alpha=False)
                 ldoc.close()
                 pg.insert_image(badge + (6, 4, -6, -4), stream=pix.tobytes("png"), keep_proportion=True)
