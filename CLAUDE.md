@@ -80,6 +80,27 @@ See README.md.
   one sheet per wall window, right wall drawn with stations decreasing = seen from the CL; shading clipped to the
   design wall), `write_excel`, `write_master_csv`, `run`. CLI `rocksupport`. Generalised from the dowel / drain
   as-built job scripts.
+- `surfpatch/linework.py` (2026-12-09): `Line` (name, (k, 3) n/e/z, layer, closed), `read_lines` (DXF via ezdxf.path
+  flattening, so bulges / arcs / splines / OCS work; LandXML PlanFeatures; CSV), `read_points_dxf`, `read_ground`
+  (LandXML TIN or DXF polyface / 3DFACE), `write_lines_dxf` (TrimbleName XDATA on every object), `write_lines_landxml`,
+  `write_pnezd`, bearings (`parse_bearing` azimuth or quadrant, `parse_angle` DMS, `fmt_az`, `fmt_quadrant`).
+- `surfpatch/tie.py` (2026-12-09): slope from a design edge to the ground. Envelope on a grid: per segment the closed-form
+  foot of the cone (`_foot`, k = grade x H), cut = min, fill = max, final = ground clipped between them, kept only in
+  the component connected to the edge (first catch). Side mask by nearest segment / bisector at vertices (open) or
+  polygon (closed); square ends masked. Catch line = contour of phi at 0 (contourpy, masked cells end lines), runs
+  split cut / fill, ends carried onto square end lines. `ray` per station (uses nearest-filled arrays, masks checked
+  per cell), `slope_tin` (thinned grid + edge / catch / bench / end lines, triangle "pc"), `exact_volumes`
+  (isopach vs ground; grid sum kept as the check). `Profile` (benches), `parse_slope`. CLI `tie` (exit 2 on no tie).
+- `surfpatch/drape.py` (2026-12-09): `Draper` (TIN edge crossings by bbox filter + vectorised segment intersection),
+  lines split where they leave the surface, points with a given-minus-surface check. CLI `drape`.
+- `surfpatch/inverse.py` (2026-12-09): `inverse`, `legs` (path / pairs / radial / closed + area), `read_geometry`
+  (DXF elements with exact bulge arcs), `element_rows` (curve data). CLI `inverse` (prints without `--out`).
+- `surfpatch/cogo.py` (2026-12-09): command-file interpreter over liftdraft.cad (local mm frame, origin rounded to
+  1000 m; elevations tracked per node and interpolated by chainage). Commands in the module docstring. Outputs DXF
+  (LINE / LWPOLYLINE with bulges / 3D POLYLINE when z varies on a curve), LandXML with analytical segments, key-point
+  CSV, log, PDF with `labels.place_labels`. `CogoError` names the script line. CLI `cogo`.
+- `tests/test_drafting.py`: tie (straight cut and fill vs hand answers, benches, closed L-pad with limit), drape,
+  inverse, cogo (skips without liftdraft).
 - `tests/test_surfpatch.py`, `tests/test_drone.py`, `tests/test_cfmap.py`, `tests/test_isopach.py`,
   `tests/test_tinbuild.py`, `tests/test_fielddata.py`, `tests/test_volreport.py`: synthetic data only.
   The CloudCompare tests skip when it isn't installed.

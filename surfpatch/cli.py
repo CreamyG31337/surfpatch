@@ -23,6 +23,17 @@
   rocksupport CONFIG --out DIR             dowel / drain as-builts on the walls: master, bays, spacing, coverage
                                            (11x17 PDF, XLSX, points CSV); exit 2 if any shot is out of tolerance
 
+Drafting
+  tie      [CONFIG] --edge DXF --ground XML --out DIR --cut 2:1 --fill 1.5:1 --side left|right|out|in
+                                           slope from a design edge to the ground: catch line, slope TIN,
+                                           volumes, stations table, sections (exit 2 if a station has no tie)
+  drape    INPUT SURFACE --out DIR         lines / points onto a TIN (vertex at every TIN edge crossing);
+                                           points with Z: given - surface check
+  inverse  POINTS.csv|LINES.dxf [--path A,B,C | --pairs A-B | --radial CP] [--out DIR]
+                                           bearings and distances, closed-figure area, DXF line / curve table
+  cogo     SCRIPT.cogo --out DIR           points, lines, curves, offsets, fillets, intersections from a
+                                           command file (see surfpatch.cogo) -> named DXF, LandXML, CSV, PDF
+
 CSV arguments accept wildcards. Surfaces are read/written with rxlkit.landxml; every written TIN passes
 rxlkit.tin.quality_ok and an area check.
 """
@@ -404,6 +415,88 @@ def cmd_rocksupport(a):
         print(f"wrote {path}")
 
 
+def _utf8():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
+def cmd_tie(a):
+    from . import tie
+    _utf8()
+    cfg = tie.load_config(a.config) if a.config else tie.load_config({})
+    for key, val in (("edge", a.edge), ("ground", a.ground), ("limit", a.limit)):
+        if val:
+            cfg[key] = os.path.abspath(val)
+    for key, val in (("edge_layer", a.layer), ("edge_name", a.line), ("edge_z", a.z), ("side", a.side),
+                     ("cut", a.cut), ("fill", a.fill), ("max_distance", a.max), ("step", a.step),
+                     ("report_step", a.report_step), ("start_station", a.start_station), ("ends", a.ends),
+                     ("title", a.title)):
+        if val is not None:
+            cfg[key] = val
+    if a.no_fill:
+        cfg["fill"] = None
+    if a.no_cut:
+        cfg["cut"] = None
+    if a.bench:
+        cfg["cut_bench"] = {"height": a.bench[0], "width": a.bench[1]}
+    for key in ("edge", "ground"):
+        if not cfg.get(key):
+            sys.exit(f"tie: give --{key} (or put it in the config)")
+    try:
+        sm, paths, _ = tie.run(cfg, a.out, name=a.name)
+    except ValueError as e:
+        sys.exit(f"tie: {e}")
+    print(tie.format_summary(sm))
+    for kind, path in paths.items():
+        print(f"wrote {path}")
+    if sm["tied"] < sm["stations"]:
+        sys.exit(2)
+
+
+def cmd_drape(a):
+    from . import drape
+    _utf8()
+    cfg = {"_base": os.getcwd(), "input": os.path.abspath(a.input), "surface": os.path.abspath(a.surface),
+           "mode": a.mode, "step": a.step, "offset": a.offset, "layers": a.layer, "surface_name": a.surface_name}
+    if a.title:
+        cfg["title"] = a.title
+    sm, paths, _ = drape.run(cfg, a.out, name=a.name)
+    print(drape.format_summary(sm))
+    for kind, path in paths.items():
+        print(f"wrote {path}")
+
+
+def cmd_inverse(a):
+    from . import inverse
+    _utf8()
+    cfg = {"_base": os.getcwd(), "input": os.path.abspath(a.input), "path": a.path, "pairs": a.pairs,
+           "radial": a.radial, "closed": a.closed, "layers": a.layer, "seconds_decimals": a.seconds}
+    if a.alignment:
+        cfg["alignment"] = os.path.abspath(a.alignment)
+    if a.title:
+        cfg["title"] = a.title
+    if a.out:
+        res, paths = inverse.run(cfg, a.out, name=a.name)
+    else:
+        res, paths = inverse.compute(cfg), {}
+    print(inverse.format_summary(res))
+    for kind, path in paths.items():
+        print(f"wrote {path}")
+
+
+def cmd_cogo(a):
+    from . import cogo
+    _utf8()
+    try:
+        c, paths = cogo.run(a.script, a.out, name=a.name, title=a.title)
+    except cogo.CogoError as e:
+        sys.exit(f"cogo: {e}")
+    for no, line, out in c.log:
+        print(f"[{no:>3}] {out}")
+    for kind, path in paths.items():
+        print(f"wrote {path}")
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -564,6 +657,68 @@ def main(argv=None):
     sp.add_argument("--csv", nargs="+", help="as-built CSV(s), oldest first, overriding the config's 'csv'")
     sp.add_argument("--alignment", help="corridor .rxl, overriding the config")
     sp.add_argument("--name", help="output file stem, overriding the config's 'name'")
+
+    sp = sub.add_parser("tie", help="slope from a design edge to the ground (daylight): catch line, slope TIN, "
+                        "volumes, report")
+    sp.set_defaults(fn=cmd_tie)
+    sp.add_argument("config", nargs="?", help="JSON config (see surfpatch.tie); flags override it")
+    sp.add_argument("--edge", help="edge line: DXF, LandXML PlanFeatures or CSV")
+    sp.add_argument("--layer", help="edge layer (wildcards ok)")
+    sp.add_argument("--line", help="edge line name (TBC name / PlanFeature name)")
+    sp.add_argument("--z", type=float, help="elevation for a 2D edge")
+    sp.add_argument("--ground", help="ground surface: LandXML TIN or DXF mesh")
+    sp.add_argument("--side", choices=["left", "right", "out", "in"],
+                    help="open edge: left / right of its direction; closed edge: out / in (default out)")
+    sp.add_argument("--cut", help="cut slope H:V (e.g. 2:1, 0.5:1, 50%%)")
+    sp.add_argument("--fill", help="fill slope H:V")
+    sp.add_argument("--no-cut", action="store_true", help="no cut slope (fill only)")
+    sp.add_argument("--no-fill", action="store_true", help="no fill slope (cut only)")
+    sp.add_argument("--bench", nargs=2, type=float, metavar=("HEIGHT", "WIDTH"), help="cut benches")
+    sp.add_argument("--limit", help="DXF plan limit: the slope stops at it (reported)")
+    sp.add_argument("--max", type=float, help="farthest the slope may reach, m (default 40)")
+    sp.add_argument("--step", type=float, help="grid size, m (default 0.25)")
+    sp.add_argument("--report-step", type=float, help="station interval for the table / sections, m (default 10)")
+    sp.add_argument("--start-station", type=float, help="station of the edge's first vertex (default 0)")
+    sp.add_argument("--ends", choices=["square", "round"], help="open edge ends (default square)")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("drape", help="drape lines or points onto a TIN surface")
+    sp.set_defaults(fn=cmd_drape)
+    sp.add_argument("input", help="DXF, LandXML PlanFeatures or CSV of points")
+    sp.add_argument("surface", help="LandXML TIN or DXF mesh")
+    sp.add_argument("--surface-name", help="surface name when the file holds several")
+    sp.add_argument("--layer", nargs="+", help="only these layers (wildcards ok)")
+    sp.add_argument("--mode", choices=["exact", "vertices"], default="exact",
+                    help="exact: a vertex at every TIN edge crossing (default); vertices: only the line's own")
+    sp.add_argument("--step", type=float, help="also add a vertex every STEP m")
+    sp.add_argument("--offset", type=float, default=0.0, help="added to every elevation, m")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("inverse", help="bearings and distances between points; DXF line / curve table")
+    sp.set_defaults(fn=cmd_inverse)
+    sp.add_argument("input", help="CSV of points, or a DXF (lines + POINTs)")
+    g = sp.add_mutually_exclusive_group()
+    g.add_argument("--path", help="point names in order, comma separated (default: file order)")
+    g.add_argument("--pairs", help="FROM-TO pairs, comma separated")
+    g.add_argument("--radial", help="from this point to every other")
+    sp.add_argument("--closed", action="store_true", help="close the path; report area and perimeter")
+    sp.add_argument("--alignment", help=".rxl or LandXML alignment: station / offset of each point")
+    sp.add_argument("--layer", nargs="+", help="DXF layers (wildcards ok)")
+    sp.add_argument("--seconds", type=int, default=0, help="decimals on the seconds (default 0)")
+    sp.add_argument("--title")
+    sp.add_argument("--out", help="output folder (PDF + CSV); without it the table is only printed")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("cogo", help="COGO / drafting command file -> named DXF, LandXML, CSV, PDF")
+    sp.set_defaults(fn=cmd_cogo)
+    sp.add_argument("script", help="command file (commands: see the README or surfpatch/cogo.py)")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
 
     a = ap.parse_args(argv)
     try:
