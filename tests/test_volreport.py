@@ -350,6 +350,45 @@ def test_existing_pdfs_kept_unless_overwrite(tmp_path):
     assert pdf.read_bytes().startswith(b"%PDF")
 
 
+def test_cut_mode_excavation_with_footprint(tmp_path, capsys):
+    """Excavation report: original ground 102.0 over an excavated surface 101.0, 20 m x 5 m -> 100 m3 cut;
+    a 2 m x 10 m design footprint inside it holds exactly 20 m3."""
+    job = volreport.load_job(_build_synthetic_job(tmp_path, logo_value=""))
+    N0, E0 = 1000.0, 2000.0
+    ns, es = np.meshgrid(np.linspace(N0 + 10.0, N0 + 30.0, 9), np.linspace(E0 - 2.5, E0 + 2.5, 6))
+    io.write_pnezd(tmp_path / "og.csv", np.c_[ns.ravel(), es.ravel(), np.full(ns.size, 102.0)], code="OG")
+    io.write_pnezd(tmp_path / "exc.csv", np.c_[ns.ravel(), es.ravel(), np.full(ns.size, 101.0)], code="BOB")
+    io.write_dxf_polylines(str(tmp_path / "vault.dxf"),
+                           [np.array([[E0 - 1, N0 + 15], [E0 + 1, N0 + 15], [E0 + 1, N0 + 25], [E0 - 1, N0 + 25]])],
+                           layer="VAULT", closed=True)
+    job["reports"].append({
+        "name": "26-334 TRENCH EXCAVATION", "kind": "surf2surf", "mode": "cut",
+        "bottom_csv": "exc.csv", "top_csv": "og.csv",
+        "bottom_desc": "26-334 trench topo", "top_desc": "Original ground",
+        "footprint_dxf": "vault.dxf", "footprint_label": "vault footprint",
+    })
+    res = volreport.run(job, names=["26-334 TRENCH EXCAVATION"], out_dir=tmp_path / "o")[0]
+    assert res["mode"] == "cut"
+    assert res["cut"] == pytest.approx(100.0, rel=1e-9) and res["fill"] == pytest.approx(0.0, abs=1e-9)
+    assert res["net"] == pytest.approx(100.0, rel=1e-9)
+    assert res["max_cut"] == pytest.approx(1.0, rel=1e-9)
+    assert res["inside_footprint"] == pytest.approx(20.0, rel=1e-9)
+    assert res["inside_footprint_area"] == pytest.approx(20.0, rel=1e-9)
+    assert res["outside_footprint"] == pytest.approx(80.0, rel=1e-9)
+    doc = pymupdf.open(res["pdf"])
+    p1 = doc[0].get_text()
+    assert "NET CUT = 100.0" in p1 and "NET FILL" not in p1
+    assert "Excavated surface" in p1 and "Original ground" in p1 and "Inside footprint" in p1 and "(vault footprint)" in p1
+    assert "Cut depth (m)" in doc[1].get_text()
+
+    cli.main(["volreport", str(tmp_path / "job.json"), "26-301 LIFT2", "--out", str(tmp_path / "c")])
+    assert "max fill 0.50  net fill 50.0" in capsys.readouterr().out      # fill reports unchanged
+
+    job["reports"][-1]["mode"] = "excavate"
+    with pytest.raises(ValueError, match="mode must be"):
+        volreport.run(job, names=["26-334 TRENCH EXCAVATION"], out_dir=tmp_path / "x")
+
+
 def test_required_path_with_unset_env_var_is_clear(tmp_path):
     job = volreport.load_job(_build_synthetic_job(tmp_path, logo_value=""))
     job["alignment"] = "${NONEXISTENT_VOLREPORT_RXL}/cl.rxl"

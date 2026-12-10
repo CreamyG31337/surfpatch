@@ -333,6 +333,32 @@ Relative paths resolve against the JSON file's directory. `page_size` is `"lette
   shot line nearest mid-report that is nearly all fill. Set it when that lands on the edge of a structure, or to
   show both sides of one.
 - `deduction`: `count * area_m2 * slope_length` over `stations` along the corridor profile; optional `"format"` string customises the stamp text (`{label}`, `{count}`, `{area_m2}`, `{slope}`, `{volume}`).
+- `mode` (report or job, default `"fill"`): `"cut"` makes an excavation report. The bottom is the excavated
+  surface (e.g. the trench topo) and the top is the original ground. The volume is the cut from original ground
+  to the excavated surface: `NET CUT`, cut depth plan (shots of the excavated surface), excavation shading in the
+  sections, "Excavation surveyed" date from the bottom's `sources`. Sections draw no base line unless `base` names
+  one. A `deduction` comes off the cut.
+- `footprint_dxf` (report or job, optional) + `footprint_label`: closed polylines of the design element the volume
+  is for (vault, footing, duct bank). Page 1 states the volume inside the footprint and outside it, and the plan
+  draws it. Works in both modes. Result keys `inside_footprint`, `inside_footprint_area`, `outside_footprint`.
+
+Excavation example (one report entry):
+
+```json
+{
+  "name": "26-334 TRENCH EXCAVATION",
+  "kind": "surf2surf",
+  "mode": "cut",
+  "bottom_xml": "trench bottom 26-334.xml",
+  "top_xml": "original ground.xml",
+  "boundary_dxf": "trench outline.dxf",
+  "bottom_desc": "26-334 trench topo",
+  "top_desc": "Original ground (drone)",
+  "footprint_dxf": "vault footprint.dxf",
+  "footprint_label": "vault + duct bank",
+  "section_station": [13.0, 18.0]
+}
+```
 
 Checked on real data: `cut` on a 14,000-point original-ground surface, using three CSVs of wrongly included
 post-excavation shots, reproduced a hand-built repair exactly. It had the same points and faces and zero volume

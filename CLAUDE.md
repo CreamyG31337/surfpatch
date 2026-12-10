@@ -28,7 +28,9 @@ See README.md.
   `date_from_filename`.
 - `surfpatch/volreport.py` (2026-11-19): config-driven 3-page TIN-to-TIN volume report PDFs (summary + locator,
   fill-depth plan over orthophoto, true-scale cross-section A-A with design template, base line, earlier placements,
-  slope-length deductions, vector logo + footer). CLI `volreport`.
+  slope-length deductions, vector logo + footer). CLI `volreport`. 2026-12-10: `mode` "cut" (excavation report:
+  bottom = excavated surface, top = original ground, isopach run top -> bottom so `cut` is the excavation; wording
+  in `MODES`) and `footprint_dxf` (volume inside / outside a design footprint, `volume_inside`, both modes).
 - `surfpatch/drone.py`: `drone_patch` (confirmed-lowest ground from repeat flights), `cell_stats`,
   `confirmed_lowest`, `grid_tin`, `region_outline`. Uses generic `mask_polygon`/`--boundary` and `check`/`--check`.
 - `surfpatch/cc.py`: CloudCompare command-line wrapper (`find_exe`, `run`, `c2m`). Arrays are (east, north, z).

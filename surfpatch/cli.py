@@ -342,9 +342,12 @@ def cmd_volreport(a):
     results = volreport.run(a.job, names=a.names or None, out_dir=a.out, overwrite=a.overwrite)
     for r in results:
         extra = f"  [{r['deduction_text']}]" if r["deduction_text"] else ""
+        if r.get("inside_footprint") is not None:
+            extra += f"  inside footprint {r['inside_footprint']:.1f} / outside {r['outside_footprint']:.1f}"
+        kind = r.get("mode", "fill")
         print(f"{r['name']}: fill {r['fill']:.1f}  cut {r['cut']:.1f}  "
               f"area {r['area_compared']:.1f}/{r['area_boundary']:.1f} m2  "
-              f"max fill {r['max_fill']:.2f}  net {r['net']:.1f}{extra}")
+              f"max {kind} {r['max_' + kind]:.2f}  net {kind} {r['net']:.1f}{extra}")
 
 
 def cmd_seccheck(a):

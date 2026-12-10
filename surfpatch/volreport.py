@@ -180,9 +180,11 @@ def _sample_section(sampler, s, offs, corridor):
     return sampler(e, n)
 
 
-def section_station(Pb, Fb, Pt, Ft, boundary, s0, s1, corridor, half_width=4.5):
-    """Pick a top-surface shot line nearest mid-report whose cut is <= 5% of fill."""
-    s, o = corridor.alignment.station_offset(Pt[:, 0], Pt[:, 1])
+def section_station(Pb, Fb, Pt, Ft, boundary, s0, s1, corridor, half_width=4.5, shots=None):
+    """Pick a shot line nearest mid-report where the top is above the bottom almost everywhere (the other way
+    round is <= 5%). Shot lines come from `shots` (n, e, z), default the top surface's points."""
+    S = Pt if shots is None else shots
+    s, o = corridor.alignment.station_offset(S[:, 0], S[:, 1])
     cand = sorted({round(float(x), 1) for x in s[(np.abs(o) < 1.0) & (s > s0 + 1) & (s < s1 - 1)]})
     mid = (s0 + s1) / 2.0
     if not cand:
@@ -322,10 +324,59 @@ def page_figsize(page_size="letter"):
         raise ValueError(f"page_size must be one of {sorted(PAGE_SIZES)}, not {page_size!r}") from None
 
 
+MODES = {
+    # mode: words used on the pages. "fill": top = placement over bottom. "cut": bottom = excavated surface,
+    # top = original ground, so the volume between them is the excavation.
+    "fill": {"net": "NET FILL", "depth": "Fill depth (m)", "max": "Max fill depth", "cmap": "jet",
+             "this": ("orange", "this report (fill)"), "other": "cut (top below earlier surface)",
+             "top_row": "Top surface", "bottom_row": "Bottom surface", "surveyed": "Placement surveyed",
+             "top_role": "Top (placement)", "bottom_role": "Bottom", "top_line": "top", "bottom_line": "bottom"},
+    "cut": {"net": "NET CUT", "depth": "Cut depth (m)", "max": "Max cut depth", "cmap": "YlOrRd",
+            "this": ("#ef4444", "this report (excavation)"), "other": "fill (excavated surface above original)",
+            "top_row": "Original ground", "bottom_row": "Excavated surface", "surveyed": "Excavation surveyed",
+            "top_role": "Original ground", "bottom_role": "Excavated surface",
+            "top_line": "original ground", "bottom_line": "excavated surface"},
+}
+
+
+def report_mode(rep, job):
+    """'fill' (default) or 'cut', from the report entry, else the job."""
+    mode = str(rep.get("mode", job.get("mode", "fill"))).lower()
+    if mode not in MODES:
+        raise ValueError(f"{rep.get('name', '?')}: mode must be 'fill' or 'cut', not {mode!r}")
+    return mode
+
+
+def read_footprint(path):
+    """Union (shapely, east/north) of the closed polylines in a design-footprint DXF."""
+    from shapely import Polygon, unary_union
+    polys = [Polygon(p).buffer(0) for p in io.read_polygons(path)]
+    polys = [p for p in polys if p.area > 0]
+    if not polys:
+        raise ValueError(f"{path}: no closed polylines for a footprint")
+    return unary_union(polys)
+
+
+def volume_inside(initial, final, boundary, footprint):
+    """isopach (cut, fill, area) inside both `boundary` (east/north) and the shapely `footprint`.
+    Pieces are taken by their outer ring: a footprint with holes counts the holes as inside."""
+    from shapely import Polygon
+    inter = Polygon(boundary).buffer(0).intersection(footprint)
+    cut = fill = area = 0.0
+    for p in getattr(inter, "geoms", [inter]):
+        if p.geom_type != "Polygon" or p.area < 1e-6:
+            continue
+        r = isopach.isopach(initial, final, polygon=np.asarray(p.exterior.coords)[:-1])
+        cut += r.cut; fill += r.fill; area += r.area_compared
+    return cut, fill, area
+
+
 def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date=None,
-               s_sec=None, plan_step=5.0, half_width=4.5, figsize=(8.5, 11)):
+               s_sec=None, plan_step=5.0, half_width=4.5, figsize=(8.5, 11), mode="fill", footprint=None,
+               footprint_label="design footprint"):
     import matplotlib.pyplot as plt
     import matplotlib.tri as mtri
+    words = MODES[mode]
 
     ztop = compare.Sampler(Pt, Ft)(Pb[:, 1], Pb[:, 0])
     thick = np.nan_to_num(ztop - Pb[:, 2], nan=0.0)
@@ -344,10 +395,17 @@ def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date
     tb = mtri.Triangulation(Pb[:, 1] - ce, Pb[:, 0] - cn, Fb)
     cen = np.c_[Pb[Fb, 1].mean(axis=1) - ce, Pb[Fb, 0].mean(axis=1) - cn]
     tb.set_mask(~compare.inside(np.c_[boundary[:, 0] - ce, boundary[:, 1] - cn], cen[:, 0], cen[:, 1]))
-    tc = ax.tripcolor(tb, thick, shading="gouraud", cmap="jet", alpha=0.75, vmin=0)
+    tc = ax.tripcolor(tb, thick, shading="gouraud", cmap=words["cmap"], alpha=0.75, vmin=0)
     ax.triplot(tb, lw=0.3, color="k", alpha=0.4)
     ax.plot(np.r_[boundary[:, 0], boundary[0, 0]] - ce, np.r_[boundary[:, 1], boundary[0, 1]] - cn, "r-", lw=1)
-    ax.plot(Pt[:, 1] - ce, Pt[:, 0] - cn, "o", ms=3.2, mfc="white", mec="black", mew=0.65, zorder=6)
+    shots = Pb if mode == "cut" else Pt                  # the surface this report's survey measured
+    ax.plot(shots[:, 1] - ce, shots[:, 0] - cn, "o", ms=3.2, mfc="white", mec="black", mew=0.65, zorder=6)
+    if footprint is not None:
+        for k, p in enumerate(getattr(footprint, "geoms", [footprint])):
+            x, y = p.exterior.xy
+            ax.plot(np.asarray(x) - ce, np.asarray(y) - cn, "--", color="cyan", lw=1.6, zorder=7,
+                    label=footprint_label if k == 0 else None)
+        ax.legend(loc="lower right", fontsize=8, framealpha=0.8)
 
     sa = corridor.alignment.station_offset(boundary[:, 1], boundary[:, 0])[0]
     for s in np.arange(np.ceil(sa.min() / plan_step) * plan_step, sa.max() + 1e-6, plan_step):
@@ -372,7 +430,7 @@ def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date
     maputil.scale_bar(ax, corner="lower left")          # nice length (~1/5 of the view), not a fixed 5 m
     maputil.north_arrow(ax, size_in=0.6, corner="upper right", label="", background_alpha=0.0)
     cax = fig.add_axes([0.25, 0.14, 0.5, 0.015])
-    fig.colorbar(tc, cax=cax, orientation="horizontal", label="Fill depth (m)")
+    fig.colorbar(tc, cax=cax, orientation="horizontal", label=words["depth"])
     if ortho_date:
         fig.text(0.08, 0.1, f"Orthophoto {ortho_date}", fontsize=7, color="0.4")
     pdf.savefig(fig)
@@ -420,9 +478,10 @@ def _draw_design(ax, design, s, corridor, zs):
 
 def _section_page(pdf, s, Pb, Fb, Pt, Ft, boundary, corridor, base_spec, resolve_report,
                   field=None, base_dir=None, design=None, base_label="trench bottom", half_width=4.5, label="A",
-                  figsize=(8.5, 11)):
+                  figsize=(8.5, 11), mode="fill"):
     import matplotlib.pyplot as plt
 
+    words = MODES[mode]
     offs = np.linspace(-half_width, half_width, 901)
     n, e = corridor.alignment.point(s, offs)
     in_bnd = compare.inside(boundary, e, n)
@@ -435,20 +494,21 @@ def _section_page(pdf, s, Pb, Fb, Pt, Ft, boundary, corridor, base_spec, resolve
     ax = fig.add_axes([0.1, 0.3, 0.82, 0.55])
     zs = [zb, zt]
     ax.fill_between(offs, zb, zt, where=np.isfinite(zb) & np.isfinite(zt) & (zt > zb),
-                    color="orange", alpha=0.6, label="this report (fill)", lw=0)
+                    color=words["this"][0], alpha=0.6, label=words["this"][1], lw=0)
     cut = np.isfinite(zb) & np.isfinite(zt) & (zt < zb - 0.005)
     if cut.any():
-        ax.fill_between(offs, zt, zb, where=cut, color="0.6", alpha=0.6, lw=0,
-                        label="cut (top below earlier surface)")
+        ax.fill_between(offs, zt, zb, where=cut, color="0.6", alpha=0.6, lw=0, label=words["other"])
 
-    zbase = base_profile(base_spec, s, offs, zb, corridor, resolve_report, field=field, base_dir=base_dir)
-    under = np.isfinite(zbase) & np.isfinite(zb) & (zb > zbase + 0.005)
-    if under.any():
-        ax.fill_between(offs, zbase, zb, where=under, color="0.85", lw=0, label="earlier placements")
-    ax.plot(offs, zbase, "-", color="tab:blue", lw=1.6, label=base_label)
-    zs.append(zbase)
-    ax.plot(offs, zt, "k-", lw=1.2, label="top")
-    ax.plot(offs, zb, "k--", lw=1, label="bottom")
+    # base line / earlier placements: fill reports; a cut report only when the job names a base
+    if mode == "fill" or (base_spec and base_spec != "self"):
+        zbase = base_profile(base_spec, s, offs, zb, corridor, resolve_report, field=field, base_dir=base_dir)
+        under = np.isfinite(zbase) & np.isfinite(zb) & (zb > zbase + 0.005)
+        if under.any():
+            ax.fill_between(offs, zbase, zb, where=under, color="0.85", lw=0, label="earlier placements")
+        ax.plot(offs, zbase, "-", color="tab:blue", lw=1.6, label=base_label)
+        zs.append(zbase)
+    ax.plot(offs, zt, "k-", lw=1.2, label=words["top_line"])
+    ax.plot(offs, zb, "k--", lw=1, label=words["bottom_line"])
 
     _draw_design(ax, design, s, corridor, zs)
 
@@ -571,22 +631,41 @@ def build_report(job, rep, corridor, out_dir, field=None, ortho_loader=None, sur
             surface_cache[rname] = _build_report_surfaces(report_map[rname], job, corridor, field)
         return surface_cache[rname]
 
+    mode = report_mode(rep, job)
+    words = MODES[mode]
     Pb, Fb, Pt, Ft, boundary = _resolve(name)
-    r = isopach.isopach((Pb, Fb), (Pt, Ft), polygon=boundary)
+    # fill: bottom -> top, the placement is fill. cut: original ground (top) -> excavated surface (bottom).
+    initial, final = ((Pb, Fb), (Pt, Ft)) if mode == "fill" else ((Pt, Ft), (Pb, Fb))
+    r = isopach.isopach(initial, final, polygon=boundary)
+    main = float(r.fill if mode == "fill" else r.cut)
+    max_main = float(r.max_fill if mode == "fill" else r.max_cut)
 
     sa = corridor.alignment.station_offset(boundary[:, 1], boundary[:, 0])[0]
     s_min, s_max = float(sa.min()), float(sa.max())
 
     lines = [
         ("Stations", f"{fmt_sta(s_min, 1)} to {fmt_sta(s_max, 1)}"),
-        ("Bottom surface", rep.get("bottom_desc", "")),
-        ("Top surface", rep.get("top_desc", "")),
+        (words["bottom_row"], rep.get("bottom_desc", "")),
+        (words["top_row"], rep.get("top_desc", "")),
         ("", ""),
         ("Fill", f"{r.fill:.1f} m\u00b3"),
         ("Cut", f"{r.cut:.1f} m\u00b3"),
         ("Area", f"{r.area_compared:.1f} m\u00b2"),
-        ("Max fill depth", f"{r.max_fill:.2f} m"),
+        (words["max"], f"{max_main:.2f} m"),
     ]
+    if mode == "cut":
+        lines[4], lines[5] = lines[5], lines[4]
+
+    footprint, inside_v = None, None
+    fp_path = rep.get("footprint_dxf", job.get("footprint_dxf"))
+    fp_label = rep.get("footprint_label", job.get("footprint_label", "design footprint"))
+    if fp_path:
+        footprint = read_footprint(_resolve_path(fp_path, base_dir, "footprint_dxf"))
+        c_in, f_in, a_in = volume_inside(initial, final, boundary, footprint)
+        inside_v = (c_in if mode == "cut" else f_in, a_in)
+        word = "cut" if mode == "cut" else "fill"
+        lines += [("Inside footprint", f"{inside_v[0]:.1f} m\u00b3 {word} over {a_in:.1f} m\u00b2  ({fp_label})"),
+                  ("Outside it", f"{main - inside_v[0]:.1f} m\u00b3 {word} over {r.area_compared - a_in:.1f} m\u00b2")]
 
     top_files, bot_files = [], []
     sources = rep.get("sources") or {}
@@ -596,12 +675,12 @@ def build_report(job, rep, corridor, out_dir, field=None, ortho_loader=None, sur
         if sources.get("bottom"):
             bot_files = sorted(field.files_used(sources["bottom"], s_min, s_max, corridor),
                                key=lambda x: (x[1], x[0]), reverse=True)
-    dates = sorted({d for _, d in top_files})
+    dates = sorted({d for _, d in (top_files if mode == "fill" else bot_files)})
     if dates:
-        lines.insert(1, ("Placement surveyed", " and ".join(fielddata.nice_date(d) for d in dates)))
+        lines.insert(1, (words["surveyed"], " and ".join(fielddata.nice_date(d) for d in dates)))
     lines = [(k, fielddata.readable(v, year)) for k, v in lines]
 
-    net, dv, stamp = float(r.fill), 0.0, None
+    net, dv, stamp = main, 0.0, None
     ded = rep.get("deduction")
     if ded:
         dv, _, stamp = deduction_volume(ded, corridor)
@@ -651,12 +730,13 @@ def build_report(job, rep, corridor, out_dir, field=None, ortho_loader=None, sur
         if stamp:
             fig.text(xf(0.08), y, stamp, fontsize=9.5, color="firebrick")
             y -= 0.035
-        fig.text(xf(0.08), y, f"NET FILL = {net:.1f} m\u00b3", fontsize=12, weight="bold")
+        fig.text(xf(0.08), y, f"{words['net']} = {net:.1f} m\u00b3", fontsize=12, weight="bold")
         y -= 0.045
         if top_files or bot_files:
             fig.text(xf(0.08), y, "Field data", fontsize=10, weight="bold")
             y -= 0.022
-            for role, files in (("Top (placement)", top_files), ("Bottom", bot_files)):
+            roles = [(words["top_role"], top_files), (words["bottom_role"], bot_files)]
+            for role, files in (roles if mode == "fill" else roles[::-1]):
                 for i, (f, d) in enumerate(files):
                     fig.text(xf(0.08), y, role if i == 0 else "", fontsize=8.5, color="0.25")
                     fig.text(xf(0.3), y, fielddata.nice_date(d), fontsize=8.5)
@@ -675,19 +755,22 @@ def build_report(job, rep, corridor, out_dir, field=None, ortho_loader=None, sur
         # job file override (a station or a list, one section page each), e.g. away from a structure edge
         sec_cfg = rep.get("section_station")
         if sec_cfg is None:
-            secs = [section_station(Pb, Fb, Pt, Ft, boundary, s_min, s_max, corridor, half_width=half_w)]
+            secs = [section_station(Pb, Fb, Pt, Ft, boundary, s_min, s_max, corridor, half_width=half_w,
+                                    shots=Pb if mode == "cut" else None)]
         else:
             secs = [float(x) for x in (sec_cfg if isinstance(sec_cfg, (list, tuple)) else [sec_cfg])]
             if not secs or len(secs) > 26:
                 raise ValueError(f"{name}: section_station needs 1-26 stations")
         _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader,
-                   ortho_date=ortho_date, s_sec=secs, plan_step=plan_step, half_width=half_w, figsize=figsize)
+                   ortho_date=ortho_date, s_sec=secs, plan_step=plan_step, half_width=half_w, figsize=figsize,
+                   mode=mode, footprint=footprint, footprint_label=fp_label)
 
         # Page 3+: cross-sections A-A, B-B, ...
         for i, st in enumerate(secs):
             _section_page(pdf, st, Pb, Fb, Pt, Ft, boundary, corridor, rep.get("base", "self"),
                           _resolve, field=field, base_dir=base_dir, design=job.get("design"),
-                          base_label=base_label, half_width=half_w, label=chr(65 + i), figsize=figsize)
+                          base_label=base_label, half_width=half_w, label=chr(65 + i), figsize=figsize,
+                          mode=mode)
 
     site, site_dir = load_site(base_dir)
     logo_path = _resolve_path(job.get("logo"), base_dir)
@@ -698,6 +781,7 @@ def build_report(job, rep, corridor, out_dir, field=None, ortho_loader=None, sur
 
     return {
         "name": name,
+        "mode": mode,
         "pdf": out,
         "stations": (s_min, s_max),
         "section_station": float(secs[0]),
@@ -711,6 +795,9 @@ def build_report(job, rep, corridor, out_dir, field=None, ortho_loader=None, sur
         "deduction": float(dv),
         "deduction_text": stamp,
         "net": float(net),
+        "inside_footprint": None if inside_v is None else float(inside_v[0]),
+        "inside_footprint_area": None if inside_v is None else float(inside_v[1]),
+        "outside_footprint": None if inside_v is None else float(main - inside_v[0]),
     }
 
 
