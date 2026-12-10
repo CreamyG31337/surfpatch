@@ -71,6 +71,15 @@ See README.md.
   (holes traced every 0.1 m, each point in its own section), data flags -> CHECK, spacing per role per side.
   `write_pdf` (11x17: plan + per-hole section view + tables), `write_excel`, `write_dxf`, `run`. CLI `blastcheck`
   (exit 2 on any FAIL). Generalised from the blast / pre-shear plan-check job scripts.
+- `surfpatch/rocksupport.py` (2026-12-09): dowel / rock bolt / drain as-builts on the walls of an .rxl cut. `read_points`,
+  `clean_code` (aliases), `parse_name` (`name_pattern` regex: letter, bay, type, num, suf), `name_key`, `compute`
+  (kinds by code then name type, side from offset, later re-shot within `duplicate_radius` replaces earlier, name
+  clashes, wall letter vs side, bay check by column mean station, spacing along row / up column along the face),
+  `wall_band` (toe / top / face factor from `blastcheck.section`), `coverage` (0.25 m station/El grid of exposed
+  design wall, cells farther than grid diagonal / 2 + allow from every hole), `compare_record`, `write_pdf` (summary +
+  one sheet per wall window, right wall drawn with stations decreasing = seen from the CL; shading clipped to the
+  design wall), `write_excel`, `write_master_csv`, `run`. CLI `rocksupport`. Generalised from the dowel / drain
+  as-built job scripts.
 - `tests/test_surfpatch.py`, `tests/test_drone.py`, `tests/test_cfmap.py`, `tests/test_isopach.py`,
   `tests/test_tinbuild.py`, `tests/test_fielddata.py`, `tests/test_volreport.py`: synthetic data only.
   The CloudCompare tests skip when it isn't installed.
