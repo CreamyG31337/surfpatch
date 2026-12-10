@@ -20,6 +20,7 @@
                                            exit 2 on FAIL. `seccheck --styles PDF` lists stroke styles.
   stocheck CONFIG --out DIR                station / offset / dEl check of field shots vs an .rxl design
   blastcheck CONFIG --out DIR              drill holes (blast plan / pre-shear layout) vs an .rxl cut
+  rocksupport CONFIG --out DIR             dowel / drain as-builts on the walls: master, bays, spacing, coverage
                                            (11x17 PDF, XLSX, points CSV); exit 2 if any shot is out of tolerance
 
 CSV arguments accept wildcards. Surfaces are read/written with rxlkit.landxml; every written TIN passes
@@ -388,6 +389,21 @@ def cmd_blastcheck(a):
         sys.exit(2)
 
 
+def cmd_rocksupport(a):
+    from . import rocksupport
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    cfg = rocksupport.load_config(a.config)
+    if a.csv:
+        cfg["csv"] = [os.path.abspath(v) for v in a.csv]
+    if a.alignment:
+        cfg["alignment"] = os.path.abspath(a.alignment)
+    sm, paths, res = rocksupport.run(cfg, a.out, name=a.name)
+    print(rocksupport.format_summary(sm, res, cfg))
+    for kind, path in paths.items():
+        print(f"wrote {path}")
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -537,6 +553,15 @@ def main(argv=None):
     sp.add_argument("config", help="JSON config (see surfpatch.blastcheck)")
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--csv", nargs="+", help="hole CSV(s), overriding the config's 'csv'")
+    sp.add_argument("--alignment", help="corridor .rxl, overriding the config")
+    sp.add_argument("--name", help="output file stem, overriding the config's 'name'")
+
+    sp = sub.add_parser("rocksupport", help="dowel / rock bolt / drain as-builts on the walls of an .rxl cut: "
+                        "master list, bay names, spacing, coverage, wall elevation sheets")
+    sp.set_defaults(fn=cmd_rocksupport)
+    sp.add_argument("config", help="JSON config (see surfpatch.rocksupport)")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--csv", nargs="+", help="as-built CSV(s), oldest first, overriding the config's 'csv'")
     sp.add_argument("--alignment", help="corridor .rxl, overriding the config")
     sp.add_argument("--name", help="output file stem, overriding the config's 'name'")
 

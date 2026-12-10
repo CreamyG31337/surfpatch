@@ -39,6 +39,8 @@ python -m surfpatch seccheck CONFIG.json --out DIR [--design D.xml] [--no-plots]
 python -m surfpatch seccheck --styles SHEET.pdf [--page N]                      stroke colours/widths on a sheet (pick the line)
 python -m surfpatch stocheck CONFIG.json --out DIR [--csv F...] [--alignment A.rxl] [--name STEM]
 python -m surfpatch blastcheck CONFIG.json --out DIR [--csv F...] [--alignment A.rxl] [--name STEM]
+python -m surfpatch rocksupport CONFIG.json --out DIR [--csv F...] [--alignment A.rxl] [--name STEM]
+                                                    dowel / rock bolt / drain as-builts on the walls of an .rxl cut
                                                     station / offset / dEl check of field shots vs an .rxl design
                                                     (11x17 PDF + XLSX + points CSV); exit code 2 if any shot is out
 ```
@@ -145,6 +147,29 @@ Synthetic local-grid example.*
 
 *`surfpatch blastcheck` — surveyed pre-shear layout in 1H:8V channel walls: vertical holes 300 mm inside at the collar
 are 235-397 mm outside by grade. Synthetic local-grid example.*
+- `rocksupport` turns the installer's dowel, rock bolt and drain as-built files for the walls of an `.rxl` cut into
+  one checked master and wall elevation sheets.
+  - **Master:** every as-built CSV read in order, codes cleaned (case, stray `\`, aliases for typos), each point
+    given a kind (by code, or by the type letters in its name) and a station / offset; the wall side comes from the
+    offset. A later shot within `duplicate_radius` of an earlier one of the same kind replaces it (re-shots).
+  - **Checks:** bay names (a hole's column is more than `bay.tolerance` outside the 5 m bay its name gives; bays named
+    by their start or end station per wall), the name's wall letter against the side it is on, one name used at two
+    places, unrecognised codes, gaps in each bay's numbering, spacing along the row and up the wall (measured along
+    the face) against the design grid, and exposed wall with no hole within half the grid diagonal (+ 0.2 m).
+  - **Exposed wall:** the design wall from the templates, cut to what scan points show (`exposed.csv`), or down to an
+    elevation, or by default half a grid below the lowest hole.
+  - **Completion record** (optional CSV from the installer): matched by name; lists holes shot in the record's bays
+    but not on it, and record rows with no as-built.
+  - **Outputs:** 11x17 PDF (summary with per-wall / per-bay tables, flags and review box; one sheet per wall per
+    `sheet_length`, seen from the centreline, with bays, design toe / top, shaded gaps, labels on leaders; record
+    page), `<name>.xlsx` (master, by wall, by bay, to check, re-shots removed, record) and `<name> master.csv`
+    (P,N,E,Z,code for TBC).
+  - **Config:** keys and an example are in the `surfpatch/rocksupport.py` docstring.
+
+![Rock support wall elevation sheet](docs/rocksupport_example.png)
+
+*`surfpatch rocksupport` — west wall of a synthetic channel: dowels on 2 m x 2 m and drains on 3 m x 3 m in 5 m bays,
+a 6 m stretch with no dowels shaded, a bent bar highlighted. Synthetic local-grid example.*
 - `volreport` builds 3-page TIN-to-TIN volume report PDFs from a JSON job file (depression reports or
   surface-to-surface reports along a RoadXML `.rxl` corridor):
   - **Page 1:** summary (stations, placement survey dates, bottom/top descriptions with `YY-DDD` converted to readable
