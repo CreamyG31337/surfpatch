@@ -59,8 +59,8 @@ See README.md.
   coverage union), `draw_layer_on_page`, `draw_legend`, `overlay_boundaries` (OCG layers; `xy_space` for rotated sheets).
 - `surfpatch/lazcheck.py` (2026-11-27): `check_laz_bias` (robust local plane per control point, LAS class filter,
   collinear-control tilt) and `check_laz_pair` (flight vs flight lowest-per-cell). CLI `lazcheck`.
-- `surfpatch/stocheck.py` (2026-12-09): station / offset / dEl check of field shots against an .rxl design (profile +
-  offset, or a design TIN + offset). `compute` (projection, filters with reasons, beyond-end detection by the
+- `surfpatch/stocheck.py` (2026-12-09): station / offset / dEl check of field shots against an .rxl or LandXML .xml
+  alignment (profile + offset, or a design TIN + offset; `load_centreline`). `compute` (projection, filters with reasons, beyond-end detection by the
   along-track residual), `summary`, `write_pdf` (11x17: table + rotated plan with `labels.place_labels`, centreline
   as label obstacles, + dEl chart; extra pages for long tables), `write_excel`, `write_points_csv`, `run`. CLI
   `stocheck` (exit 2 if any shot fails). Generalised from a trench-bottom grade report job script.

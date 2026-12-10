@@ -13,7 +13,10 @@ Config (JSON; relative paths resolve against the config file's folder, `${VAR}` 
       "name": "TRENCH 26-101 Sta-Off-dEl",            # output file stem (PDF, XLSX, "<name> Points.csv")
       "title": "Trench Bottom - Station, Offset & dEl Check",
       "subtitle": "Inspection / drawing reference line",
-      "alignment": "design/TRENCH CL.rxl",           # RoadXML with horizontal + vertical alignment
+      "alignment": "design/TRENCH CL.rxl",           # RoadXML with horizontal + vertical alignment,
+        # or a LandXML .xml alignment (its design profile = first <ProfAlign>, or "profile_name")
+      "alignment_name": null,                       # LandXML only: which <Alignment> if the file has several
+      "profile_name": null,                         # LandXML only: which <ProfAlign> to use
       "alignment_label": "TRENCH CL",               # optional; default the file name
       "csv": ["field/26-101 TRENCH.csv"],           # one or more, wildcards allowed
       "order": "PNEZD",                             # headerless CSV column order
@@ -131,11 +134,33 @@ def _design_fn(cfg, corridor):
         samp, off = Sampler(s.points, s.faces), float(d.get("offset", 0.0))
         label = d.get("label") or f"Design = {s.name}" + (f" {off:+.3f} m" if off else "")
         return (lambda sta, n, e: samp(e, n) + off), label, "surface"
-    if corridor.profile is None:
+    prof = corridor.profile
+    if prof is None:
         raise ValueError("the alignment has no vertical profile; give design.surface instead")
     off = float(d.get("profile_offset", 0.0))
     label = d.get("label") or ("Design = alignment profile" + (f" {off:+.3f} m" if off else ""))
-    return (lambda sta, n, e: np.asarray([corridor.profile.elevation(s) for s in sta], float) + off), label, "profile"
+    lo, hi = prof.grades()[0][0], prof.grades()[-1][0]
+
+    def design(sta, n, e):  # NaN (-> "no design") where the profile does not reach
+        return np.asarray([prof.elevation(s) if lo - 1e-6 <= s <= hi + 1e-6 else np.nan for s in sta], float) + off
+    return design, label, "profile"
+
+
+def load_centreline(cfg):
+    """(path, object with .alignment and .profile) from an .rxl corridor or a LandXML .xml alignment."""
+    path = _resolve_path(cfg.get("alignment"), cfg["_base"], required="alignment")
+    if os.path.splitext(path)[1].lower() != ".xml":
+        return path, Corridor.load(path)
+    from types import SimpleNamespace
+    from rxlkit.landxml import read_alignment
+    aln = read_alignment(path, cfg.get("alignment_name"))
+    profiles = getattr(aln, "profiles", [])  # older rxlkit: no profiles read
+    want = cfg.get("profile_name")
+    if want is not None:
+        profiles = [p for p in profiles if p.name == want]
+        if not profiles:
+            raise ValueError(f"{path}: no design profile named {want!r} on alignment {aln.name!r}")
+    return path, SimpleNamespace(alignment=aln, profile=profiles[0] if profiles else None)
 
 
 def status_text(dz, minus, plus):
@@ -159,8 +184,7 @@ def compute(cfg):
     design_label, design_mode, tolerance (minus, plus, label), sources."""
     paths = _csv_paths(cfg)
     shots = io.read_shots_many(paths, order=cfg.get("order", "PNEZD"))
-    rxl = _resolve_path(cfg.get("alignment"), cfg["_base"], required="alignment")
-    corridor = Corridor.load(rxl)
+    rxl, corridor = load_centreline(cfg)
     aln = corridor.alignment
     design, design_label, mode = _design_fn(cfg, corridor)
     minus, plus, tol_label = tolerance(cfg)

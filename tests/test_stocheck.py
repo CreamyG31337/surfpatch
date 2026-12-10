@@ -177,3 +177,58 @@ def test_long_table_paginates(tmp_path):
     with pymupdf.open(paths["pdf"]) as doc:
         assert len(doc) == 2
         assert "P-089" in doc[1].get_text()
+
+
+def _landxml(tmp_path, profile_end=55.0):
+    """The same L-shaped centreline as a LandXML alignment, with a ground profile, a decoy and the design one."""
+    z_end = 100.0 + 0.01 * profile_end
+    xml = tmp_path / "TRENCH CL.xml"
+    xml.write_text(f"""<?xml version="1.0" encoding="UTF-8"?>
+<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2" version="1.2">
+  <Alignments>
+    <Alignment name="TRENCH" staStart="0.0">
+      <CoordGeom>
+        <Line length="30.0"><Start>{N0} {E0}</Start><End>{N0 + 30} {E0}</End></Line>
+        <Line length="25.0"><Start>{N0 + 30} {E0}</Start><End>{N0 + 30} {E0 + 25}</End></Line>
+      </CoordGeom>
+      <Profile>
+        <ProfSurf name="EG"><PntList2D>0 105 55 106</PntList2D></ProfSurf>
+        <ProfAlign name="TOP OF SLAB"><PVI>0 101.0</PVI><PVI>55 101.55</PVI></ProfAlign>
+        <ProfAlign name="CL FG"><PVI>0 100.0</PVI><PVI>{profile_end} {z_end}</PVI></ProfAlign>
+      </Profile>
+    </Alignment>
+  </Alignments>
+</LandXML>
+""", encoding="utf-8")
+    return xml
+
+
+def test_landxml_alignment_and_profile(tmp_path):
+    import rxlkit.landxml
+    if not hasattr(rxlkit.landxml, "read_profiles"):
+        pytest.skip("rxlkit without LandXML profiles")
+    cfg = stocheck.load_config(_cfg(tmp_path))
+    ref = {r["id"]: r for r in stocheck.compute(cfg)["included"]}
+    _landxml(tmp_path)
+    cfg["alignment"] = "TRENCH CL.xml"
+    cfg["profile_name"] = "CL FG"
+    res = stocheck.compute(cfg)
+    inc = {r["id"]: r for r in res["included"]}
+    assert sorted(inc) == sorted(ref)
+    for pid in ref:
+        for k in ("sta", "off", "dz"):
+            assert inc[pid][k] == pytest.approx(ref[pid][k], abs=1e-6)
+    # without profile_name the first design profile is used (here 1 m higher)
+    del cfg["profile_name"]
+    first = {r["id"]: r for r in stocheck.compute(cfg)["included"]}
+    assert first["T-001"]["dz"] == pytest.approx(ref["T-001"]["dz"] - 1.0, abs=1e-6)
+    cfg["profile_name"] = "NOPE"
+    with pytest.raises(ValueError, match="NOPE"):
+        stocheck.compute(cfg)
+    # a profile that stops short: shots past its end are excluded as having no design, not crashed on
+    _landxml(tmp_path, profile_end=35.0)
+    cfg["profile_name"] = "CL FG"
+    res = stocheck.compute(cfg)
+    exc = {r["id"]: r["reason"] for r in res["excluded"]}
+    assert "T-006" in exc and "T-006" not in {r["id"] for r in res["included"]}
+    assert "T-001" in {r["id"] for r in res["included"]}

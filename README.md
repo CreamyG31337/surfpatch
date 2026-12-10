@@ -101,6 +101,9 @@ python -m surfpatch stocheck CONFIG.json --out DIR [--csv F...] [--alignment A.r
   pre-pour checks along a corridor.
   - **Design elevation:** the `.rxl` vertical profile plus an offset (`"profile_offset": -0.720` for a trench bottom
     0.720 m below a top-of-concrete profile), or a design TIN (`"surface"`) plus an offset.
+  - **Alignment:** an `.rxl`, or a LandXML `.xml` alignment (Civil 3D, TBC) with its design profile
+    (`<ProfAlign>`; `"alignment_name"` / `"profile_name"` pick one when the file has several). Shots past the end of
+    the profile are excluded as having no design. LandXML profiles need rxlkit with `read_profiles`.
   - **Each shot:** station and offset (+ right) by projection onto the alignment, dEl = surveyed - design, PASS/FAIL
     against a symmetric or one-sided tolerance (`{"plus": 0.0, "minus": 0.050}`).
   - **Filters:** field codes, ids, station range, `max_offset`, and `exclude_above` / `exclude_below` for shots on
