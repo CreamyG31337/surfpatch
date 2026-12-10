@@ -1,7 +1,7 @@
 """surfpatch: check and repair LandXML TIN surfaces built from survey data.
 
     from surfpatch import mesh, compare, io, tinbuild, fielddata, volreport, maputil, pipes, pdfmarkup, lazcheck, stocheck,
-        blastcheck, rocksupport
+        blastcheck, rocksupport, linework, tie, drape, inverse, cogo
     mesh.remove_vertices / insert_points / retriangulate   local re-triangulation, kept faces untouched
     compare.Sampler / diff / spikes / sparse_regions        checks and volumes
     io.read_shots / read_boundary / write_dxf_mesh / read_source_only / clip_las / ortho_crop
@@ -14,6 +14,11 @@
     stocheck.run                                            station / offset / dEl check of shots vs an .rxl design
     blastcheck.run                                          drill holes vs an .rxl cut: wall clearance, sub-drill, spacing
     rocksupport.run                                         dowel / drain as-builts on the walls: master, bays, coverage
+    linework.read_lines / write_lines_dxf / read_ground     3D linework and surfaces in and out, TBC names kept
+    tie.run                                                 slope from a design edge to the ground (daylight)
+    drape.Draper / run                                      lines / points onto a TIN, exactly
+    inverse.inverse / run                                   bearings, distances, areas, DXF line / curve tables
+    cogo.Cogo / run                                         COGO / drafting command files (uses liftdraft.cad)
 
 Surfaces are rxlkit.landxml.Surface (points north, east, z).
 """

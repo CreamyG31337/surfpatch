@@ -43,6 +43,13 @@ python -m surfpatch rocksupport CONFIG.json --out DIR [--csv F...] [--alignment 
                                                     dowel / rock bolt / drain as-builts on the walls of an .rxl cut
                                                     station / offset / dEl check of field shots vs an .rxl design
                                                     (11x17 PDF + XLSX + points CSV); exit code 2 if any shot is out
+python -m surfpatch tie [CONFIG.json] --edge DXF --ground XML --side left|right|out|in --cut 2:1 --fill 1.5:1 --out DIR
+                                                    slope from a design edge to the ground: catch line, slope TIN,
+                                                    exact volumes, stations table, sections
+python -m surfpatch drape INPUT SURFACE --out DIR   lines / points onto a TIN (vertex at every TIN-edge crossing)
+python -m surfpatch inverse POINTS.csv|LINES.dxf [--path A,B,C | --pairs A-B | --radial CP] [--closed] [--out DIR]
+                                                    bearings / distances / area; DXF line and curve table
+python -m surfpatch cogo SCRIPT.cogo --out DIR      COGO / drafting command file -> named DXF, LandXML, CSV, PDF
 ```
 
 - `cut --csv` removes the vertices that match a shot within 6 mm in 3D (`--tol`). The faces that used them are
@@ -170,6 +177,71 @@ are 235-397 mm outside by grade. Synthetic local-grid example.*
 
 *`surfpatch rocksupport` — west wall of a synthetic channel: dowels on 2 m x 2 m and drains on 3 m x 3 m in 5 m bays,
 a 6 m stretch with no dowels shaded, a bent bar highlighted. Synthetic local-grid example.*
+### Drafting: tie, drape, inverse, cogo
+
+Commands an agent (or a person) calls to make and check linework the way CAD / TBC would, with a report that shows
+the numbers. Everything is grid coordinates in metres, northing before easting; outputs import into TBC with their
+names (DXF objects carry `TrimbleName`; LandXML PlanFeatures keep true lines and curves).
+
+- `tie` runs a cut / fill slope from a design edge (toe, pad edge, ditch top) out to the ground and finds the
+  catch line (daylight):
+
+  ```
+  python -m surfpatch tie --edge toe.dxf --ground existing.xml --side left --cut 2:1 --fill 1.5:1 --out DIR
+  python -m surfpatch tie CONFIG.json --out DIR          (station-range slopes, benches, plan limit: see tie.py)
+  ```
+
+  - Cut where the ground is above the edge, fill where it is below; slopes as `2:1`, `0.5H:1V`, `50%`; optional
+    benches (`--bench HEIGHT WIDTH`), slopes that change by edge chainage (`rules`), and a plan limit the slope must
+    stay inside (where it can't, the step left is reported).
+  - The slope is the true slope from every point of the edge (lowest surface rising at the slope in cut, highest
+    falling in fill), so outside corners are rounded and inside corners meet cleanly instead of folding over.
+  - **Outputs:** 11x17 PDF (plan with ground contours, catch line, cut / fill shading, station ticks; catch offset
+    and slope height along the edge with a station table; sections square to the edge at true scale),
+    `<name>.dxf` (edge, catch line split cut / fill, bench lines, slope mesh), `<name> slope.xml` (slope TIN),
+    `<name> lines.xml`, `<name> stations.csv`.
+  - **Volumes** are exact TIN-to-TIN (`isopach`) between the ground and the slope TIN, with a grid sum alongside
+    as an independent check. Exit code 2 if any station has no tie.
+- `drape` puts DXF / LandXML lines and points onto a TIN. By default a vertex is added at every TIN-edge crossing,
+  so the line lies on the surface between vertices too; `--offset` shifts it (pipe under a surface, curb on top).
+  Parts off the surface are split off and reported, never given a made-up elevation. Points that already have an
+  elevation get a given-minus-surface check (mean, spread, RMS, per point CSV).
+- `inverse` gives bearings (azimuth DMS and quadrant) and horizontal / slope distances, dZ, grade and zenith
+  between points (`--path`, `--pairs`, `--radial`; `--closed` adds area and perimeter), station / offset on an
+  alignment, and the line / curve table of DXF linework (radius, delta, arc and chord length, tangent bearings)
+  read from the DXF's own bulges and arcs, so the numbers are exact.
+- `cogo` runs a command file, one command per line, and writes named DXF, LandXML, a P,N,E,Z,D CSV (named points
+  plus ends, PC / PT and curve centres), a log of every command and what it produced, and an 11x17 plan with a
+  point table. It uses liftdraft's 2D toolkit (install it alongside).
+
+  ```
+  load surface EG existing.xml
+  point CP1 1000 2000 100.000
+  point A from CP1 brg 45-00-00 dist 14.1421 dz 0.5       # bearing / distance, elevation by dZ
+  point B from A brg 90 dist 30 grade 2%
+  point C from B angle 90 back A dist 20                 # angle right from a backsight
+  line AB A B
+  line BC B C
+  fillet F1 AB BC 5                                       # trims AB and BC, adds the arc F1
+  offset AB1 AB 2.5 left
+  point X int AB1 BC                                      # intersection (lines extended)
+  point S along BC 7.5 offset -1.2 surf EG                # chainage / offset, elevation from a surface
+  pline PAD A B C closed
+  area PAD
+  ```
+
+  Commands: `point` (coordinates, `from` bearing-distance or angle-right, `along`, `station` on an alignment, `int`,
+  `brgbrg`, `distdist`, `brgdist`, `perp`, `mid`), `points` (`divide`, `every`), `line`, `pline`, `arc` (`3pt`,
+  `center`), `curve after` (tangent curve), `offset`, `fillet`, `chamfer`, `trim`, `extend`, `join`, `copy`,
+  `move`, `rotate`, `mirror`, `delete`, `elev` (constant, grade, surface), `load` (surface, alignment, points,
+  lines), `layer`, `origin`, `inverse`, `area`. The full syntax is in the `surfpatch/cogo.py` docstring. An error
+  names the line of the file and why (e.g. "the bearing line does not reach that distance").
+
+![Slope tie plan sheet](docs/tie_example.png)
+
+*`surfpatch tie` — an L-shaped pad on rolling ground: fill on the west and south, benched cut on the east where a
+plan limit stops the slope two stations short. Synthetic local-grid example.*
+
 - `volreport` builds 3-page TIN-to-TIN volume report PDFs from a JSON job file (depression reports or
   surface-to-surface reports along a RoadXML `.rxl` corridor):
   - **Page 1:** summary (stations, placement survey dates, bottom/top descriptions with `YY-DDD` converted to readable
