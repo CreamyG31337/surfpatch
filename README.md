@@ -37,6 +37,9 @@ python -m surfpatch lazcheck NEW.laz --against OLD.laz [--cell 1]               
 python -m surfpatch seccheck CONFIG.json --out DIR [--design D.xml] [--no-plots]  design TIN vs every section drawn on vector
                                                     PDF sheets, full width; exit code 2 on FAIL
 python -m surfpatch seccheck --styles SHEET.pdf [--page N]                      stroke colours/widths on a sheet (pick the line)
+python -m surfpatch stocheck CONFIG.json --out DIR [--csv F...] [--alignment A.rxl] [--name STEM]
+                                                    station / offset / dEl check of field shots vs an .rxl design
+                                                    (11x17 PDF + XLSX + points CSV); exit code 2 if any shot is out
 ```
 
 - `cut --csv` removes the vertices that match a shot within 6 mm in 3D (`--tol`). The faces that used them are
@@ -94,6 +97,28 @@ python -m surfpatch seccheck --styles SHEET.pdf [--page N]                      
   - **Outputs:** `seccheck.json`, `sections_drawn.json` (the extracted lines: reuse them to build the surface),
     `section_NAME.png` per section (drawn line, design, optional ground and comparison surfaces) and `seccheck.pdf`.
   - **Config:** keys and an example are in the `surfpatch/seccheck.py` docstring.
+- `stocheck` checks field shots against a design along an alignment: trench bottoms, bedding, subgrade, inverts,
+  pre-pour checks along a corridor.
+  - **Design elevation:** the `.rxl` vertical profile plus an offset (`"profile_offset": -0.720` for a trench bottom
+    0.720 m below a top-of-concrete profile), or a design TIN (`"surface"`) plus an offset.
+  - **Each shot:** station and offset (+ right) by projection onto the alignment, dEl = surveyed - design, PASS/FAIL
+    against a symmetric or one-sided tolerance (`{"plus": 0.0, "minus": 0.050}`).
+  - **Filters:** field codes, ids, station range, `max_offset`, and `exclude_above` / `exclude_below` for shots on
+    another surface (top of bank). Shots beyond either end of the alignment or off the design TIN are excluded with
+    the reason, never dropped silently. Every excluded shot is listed on its own Excel sheet with the reason.
+  - **PDF (11x17 landscape):** summary block, KPI strip (lowest, median, highest dEl, pass count), table by station
+    (continues on extra pages, two columns each), plan view with overlap-free `id (dEl mm)` labels (rotated so the
+    alignment runs left to right unless `"plan_rotate": "none"`), dEl-by-station chart with the tolerance band,
+    marks (`"marks"`: pull boxes, bends), notes, and a review box with a digital-signature space (`"signature"`).
+    Logo and footer as in `volreport` (from `site.toml` unless the config sets `logo` / `project`).
+  - **Also writes** `<name>.xlsx` (checked + excluded shots, stations as numbers shown `0+000.00`) and
+    `<name> Points.csv` (headerless PNEZD of the checked shots, original codes, for TBC).
+  - **Config:** keys and an example are in the `surfpatch/stocheck.py` docstring.
+
+![Station / offset / dEl check sheet](docs/stocheck_example.png)
+
+*`surfpatch stocheck` — trench-bottom check against an `.rxl` profile minus 0.720 m: 24 shots, one 214 mm low.
+Synthetic local-grid example.*
 - `volreport` builds 3-page TIN-to-TIN volume report PDFs from a JSON job file (depression reports or
   surface-to-surface reports along a RoadXML `.rxl` corridor):
   - **Page 1:** summary (stations, placement survey dates, bottom/top descriptions with `YY-DDD` converted to readable

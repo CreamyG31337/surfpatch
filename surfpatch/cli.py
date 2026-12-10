@@ -18,6 +18,8 @@
   lazcheck LAZ --control CSV | --against LAZ2   drone/LiDAR vertical bias & tilt vs control or an earlier flight
   seccheck CONFIG --out DIR                design TIN vs every section drawn on vector PDF sheets (full width);
                                            exit 2 on FAIL. `seccheck --styles PDF` lists stroke styles.
+  stocheck CONFIG --out DIR                station / offset / dEl check of field shots vs an .rxl design
+                                           (11x17 PDF, XLSX, points CSV); exit 2 if any shot is out of tolerance
 
 CSV arguments accept wildcards. Surfaces are read/written with rxlkit.landxml; every written TIN passes
 rxlkit.tin.quality_ok and an area check.
@@ -351,6 +353,23 @@ def cmd_seccheck(a):
         sys.exit(2)
 
 
+def cmd_stocheck(a):
+    from . import stocheck
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    cfg = stocheck.load_config(a.config)
+    for key in ("csv", "alignment"):
+        val = getattr(a, key)
+        if val:
+            cfg[key] = [os.path.abspath(v) for v in val] if key == "csv" else os.path.abspath(val)
+    sm, paths = stocheck.run(cfg, a.out, name=a.name)
+    print(stocheck.format_summary(sm))
+    for kind, path in paths.items():
+        print(f"wrote {path}")
+    if sm["passed"] < sm["checked"]:
+        sys.exit(2)
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -485,6 +504,14 @@ def main(argv=None):
     sp.add_argument("--no-plots", action="store_true")
     sp.add_argument("--styles", metavar="PDF", help="list line stroke styles on a PDF page and exit")
     sp.add_argument("--page", type=int, default=0)
+
+    sp = sub.add_parser("stocheck", help="station / offset / dEl check of field shots against an .rxl design")
+    sp.set_defaults(fn=cmd_stocheck)
+    sp.add_argument("config", help="JSON config (see surfpatch.stocheck)")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--csv", nargs="+", help="field CSV(s), overriding the config's 'csv'")
+    sp.add_argument("--alignment", help="alignment .rxl, overriding the config")
+    sp.add_argument("--name", help="output file stem, overriding the config's 'name'")
 
     a = ap.parse_args(argv)
     try:

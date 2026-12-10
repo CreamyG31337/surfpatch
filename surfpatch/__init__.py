@@ -1,6 +1,6 @@
 """surfpatch: check and repair LandXML TIN surfaces built from survey data.
 
-    from surfpatch import mesh, compare, io, tinbuild, fielddata, volreport, maputil, pipes, pdfmarkup, lazcheck
+    from surfpatch import mesh, compare, io, tinbuild, fielddata, volreport, maputil, pipes, pdfmarkup, lazcheck, stocheck
     mesh.remove_vertices / insert_points / retriangulate   local re-triangulation, kept faces untouched
     compare.Sampler / diff / spikes / sparse_regions        checks and volumes
     io.read_shots / read_boundary / write_dxf_mesh / read_source_only / clip_las / ortho_crop
@@ -10,6 +10,7 @@
     pipes.sweep_pipe / pipes_to_dxf / pipes_to_landxml      3D pipe/conduit meshes, rails, clearance checks
     pdfmarkup.fit_affine / overlay_boundaries               georeferenced Bluebeam/Acrobat layered PDF markups
     lazcheck.check_laz_bias                                 streaming LAZ vs control vertical bias & tilt check
+    stocheck.run                                            station / offset / dEl check of shots vs an .rxl design
 
 Surfaces are rxlkit.landxml.Surface (points north, east, z).
 """
