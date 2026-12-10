@@ -38,6 +38,7 @@ python -m surfpatch seccheck CONFIG.json --out DIR [--design D.xml] [--no-plots]
                                                     PDF sheets, full width; exit code 2 on FAIL
 python -m surfpatch seccheck --styles SHEET.pdf [--page N]                      stroke colours/widths on a sheet (pick the line)
 python -m surfpatch stocheck CONFIG.json --out DIR [--csv F...] [--alignment A.rxl] [--name STEM]
+python -m surfpatch blastcheck CONFIG.json --out DIR [--csv F...] [--alignment A.rxl] [--name STEM]
                                                     station / offset / dEl check of field shots vs an .rxl design
                                                     (11x17 PDF + XLSX + points CSV); exit code 2 if any shot is out
 ```
@@ -122,6 +123,28 @@ python -m surfpatch stocheck CONFIG.json --out DIR [--csv F...] [--alignment A.r
 
 *`surfpatch stocheck` — trench-bottom check against an `.rxl` profile minus 0.720 m: 24 shots, one 214 mm low.
 Synthetic local-grid example.*
+- `blastcheck` checks drill holes (a blast plan, or a surveyed pre-shear / blast layout) against an `.rxl` cut such as
+  a channel, trench or road cut.
+  - **Design:** from the `.rxl` alone: the cross-section at each station is the profile plus the templates; segments
+    steeper than 1:1 are the wall, the flatter ones out to it are grade. No wall TINs needed.
+  - **Holes:** collar from the CSV, then `depth` along the hole at `dip` (90 = vertical). Plan direction is the
+    `azimuth` column, or square to the alignment leaning toward the centreline (away from it with a flag such as
+    `INV`). Depth, dip and flags can come from a code like `5.40 89.5 INV`.
+  - **Checks, per role** (`roles`: pre-shear, buffer, production ... picked by id wildcards, distance to the wall or
+    dip): wall clearance square to the wall at the collar, at grade, at the toe or along the whole hole (+ inside the
+    design, - outside), sub-drill below grade, and spacing along each wall line.
+  - **Data flags** make a hole CHECK, not PASS/FAIL: a collar far from its neighbours' elevation (toe shot or bad rod
+    height), a dip that can't be right (8.5 for 89.5), no depth, a duplicate id, off the corridor.
+  - **PDF (11x17 landscape):** summary, KPI strip, plan (holes coloured by result, design wall toe and top), every
+    hole drawn in its own cross-section over the design with the tolerance band, then the hole table, spacing
+    tables, notes and the review box. **Also writes** `<name>.xlsx` (holes, spacing, data flags) and
+    `<name> 3D holes.dxf` (collar-to-toe lines by side and result, collar / grade / toe points) for TBC.
+  - **Config:** keys and an example are in the `surfpatch/blastcheck.py` docstring. Exits 2 if any hole fails.
+
+![Drill hole check sheet](docs/blastcheck_example.png)
+
+*`surfpatch blastcheck` — surveyed pre-shear layout in 1H:8V channel walls: vertical holes 300 mm inside at the collar
+are 235-397 mm outside by grade. Synthetic local-grid example.*
 - `volreport` builds 3-page TIN-to-TIN volume report PDFs from a JSON job file (depression reports or
   surface-to-surface reports along a RoadXML `.rxl` corridor):
   - **Page 1:** summary (stations, placement survey dates, bottom/top descriptions with `YY-DDD` converted to readable
