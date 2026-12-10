@@ -64,6 +64,13 @@ See README.md.
   along-track residual), `summary`, `write_pdf` (11x17: table + rotated plan with `labels.place_labels`, centreline
   as label obstacles, + dEl chart; extra pages for long tables), `write_excel`, `write_points_csv`, `run`. CLI
   `stocheck` (exit 2 if any shot fails). Generalised from a trench-bottom grade report job script.
+- `surfpatch/blastcheck.py` (2026-12-09): drill holes (blast plan / pre-shear layout) vs an .rxl cut. Design section
+  from the .rxl only (`section`: floor up to the first segment steeper than 1:1, walls = steep segments; `grade_at`,
+  `wall_clearance` square to the wall, + inside, lowest/highest wall segment extended). `read_holes` (columns +
+  code tokens: numbers fill code_fields, words are flags), roles (ids / wall_band / dip_below selectors), `compute`
+  (holes traced every 0.1 m, each point in its own section), data flags -> CHECK, spacing per role per side.
+  `write_pdf` (11x17: plan + per-hole section view + tables), `write_excel`, `write_dxf`, `run`. CLI `blastcheck`
+  (exit 2 on any FAIL). Generalised from the blast / pre-shear plan-check job scripts.
 - `tests/test_surfpatch.py`, `tests/test_drone.py`, `tests/test_cfmap.py`, `tests/test_isopach.py`,
   `tests/test_tinbuild.py`, `tests/test_fielddata.py`, `tests/test_volreport.py`: synthetic data only.
   The CloudCompare tests skip when it isn't installed.
