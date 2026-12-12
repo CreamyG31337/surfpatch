@@ -190,3 +190,101 @@ def test_decode_job_rtk_and_job_strings(tmp_path):
     assert p["h_ell"] == pytest.approx(102.5, abs=1e-4)
     assert p["Z"] == pytest.approx(101.0, abs=1e-4)
     assert p["N"] is None and p["E"] is None
+
+
+def _make_synthetic_ole2_msg(subject, body, att_name=None, att_bytes=b""):
+    """Build a minimal valid OLE2 compound file (.msg) in memory for testing io.read_msg."""
+    sec_sz = 512
+    # Streams (all stored in regular sectors >= 4096 cutoff by setting mini_cutoff = 0)
+    streams = [
+        ("__substg1.0_0037001F", subject.encode("utf-16-le")),
+        ("__substg1.0_1000001F", body.encode("utf-16-le")),
+    ]
+    att_streams = []
+    if att_name is not None:
+        att_streams = [
+            ("__substg1.0_3707001F", att_name.encode("utf-16-le")),
+            ("__substg1.0_37010102", att_bytes),
+        ]
+
+    # Sector layout:
+    # 0 = FAT, 1..2 = Directory (2 sectors = 1024 bytes, holds up to 8 entries), 3.. = stream data sectors
+    next_sec = 3
+    stream_info = []
+    data_secs = bytearray()
+    fat = [0xFFFFFFFD, 2, 0xFFFFFFFE]  # sec 0 = FATSECT, sec 1->2 = dir chain
+    for name, raw in streams + att_streams:
+        start = next_sec
+        n_secs = max(1, (len(raw) + sec_sz - 1) // sec_sz)
+        padded = raw + b"\x00" * (n_secs * sec_sz - len(raw))
+        data_secs.extend(padded)
+        for k in range(n_secs):
+            fat.append(start + k + 1 if k < n_secs - 1 else 0xFFFFFFFE)
+        next_sec += n_secs
+        stream_info.append((name, start, len(raw)))
+
+    while len(fat) < 128:
+        fat.append(0xFFFFFFFF)
+
+    def dir_entry(name, obj_type, left, right, child, start_sec, size):
+        enc = (name + "\x00").encode("utf-16-le") if name else b""
+        buf = bytearray(128)
+        buf[:len(enc)] = enc
+        struct.pack_into("<H", buf, 64, len(enc))
+        buf[66] = obj_type
+        buf[67] = 1  # black node
+        struct.pack_into("<III", buf, 68, left, right, child)
+        struct.pack_into("<II", buf, 116, start_sec, size)
+        return bytes(buf)
+
+    # Directory entries:
+    # 0: Root Entry (child=1)
+    # 1: subject (right=2)
+    # 2: body (right=3 if att else NONE)
+    # 3: __attach_version1.0_#00000000 (type=1, child=4)
+    # 4: att_name (right=5)
+    # 5: att_data
+    NONE = 0xFFFFFFFF
+    dirs = [
+        dir_entry("Root Entry", 5, NONE, NONE, 1, NONE, 0),
+        dir_entry(stream_info[0][0], 2, NONE, 2, NONE, stream_info[0][1], stream_info[0][2]),
+        dir_entry(stream_info[1][0], 2, NONE, 3 if att_name else NONE, NONE, stream_info[1][1], stream_info[1][2]),
+    ]
+    if att_name is not None:
+        dirs.append(dir_entry("__attach_version1.0_#00000000", 1, NONE, NONE, 4, 0, 0))
+        dirs.append(dir_entry(stream_info[2][0], 2, NONE, 5, NONE, stream_info[2][1], stream_info[2][2]))
+        dirs.append(dir_entry(stream_info[3][0], 2, NONE, NONE, NONE, stream_info[3][1], stream_info[3][2]))
+    dir_sec = b"".join(dirs)
+    dir_sec += b"\x00" * (2 * sec_sz - len(dir_sec))
+
+    hdr = bytearray(sec_sz)
+    hdr[0:8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+    struct.pack_into("<HH", hdr, 24, 0x003E, 0x0003)
+    struct.pack_into("<HHH", hdr, 28, 0xFFFE, 9, 6)  # sector_shift=9 (512), mini=6 (64)
+    struct.pack_into("<IIIIIII", hdr, 44, 1, 1, 0, 0, NONE, 0, NONE)  # 1 FAT, dir=1, mini_cutoff=0
+    difat = [0] + [NONE] * 108
+    struct.pack_into("<109I", hdr, 76, *difat)
+
+    fat_sec = struct.pack("<128I", *fat[:128])
+    return bytes(hdr) + fat_sec + dir_sec + bytes(data_secs)
+
+
+def test_read_msg_extracts_subject_body_and_attachment(tmp_path):
+    raw = _make_synthetic_ole2_msg("Field Update", "Please check Sta 0+050.", "notes.txt", b"hello survey")
+    msg_file = tmp_path / "update.msg"
+    msg_file.write_bytes(raw)
+    out_dir = tmp_path / "att"
+
+    res = io.read_msg(msg_file, extract_dir=out_dir)
+    assert res["subject"] == "Field Update"
+    assert res["text"] == "Please check Sta 0+050."
+    assert len(res["attachments"]) == 1
+    assert res["attachments"][0]["name"] == "notes.txt"
+    assert res["attachments"][0]["data"] == b"hello survey"
+    assert (out_dir / "notes.txt").read_bytes() == b"hello survey"
+
+    bad = tmp_path / "not_ole.msg"
+    bad.write_bytes(b"not an ole2 file")
+    with pytest.raises(ValueError):
+        io.read_msg(bad)
+

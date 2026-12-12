@@ -34,6 +34,45 @@ class Pipe:
         return cls(name, sample_segments(segments, step=step), diameter, segments=list(segments), **kw)
 
 
+@dataclass
+class Blockout:
+    """A 3D rectangular wall knockout / pad opening panel (4 corners in ``(north, east, z)`` order).
+
+    Written as a solid ``3DFACE`` + closed 3D ``POLYLINE`` outline in DXF (``pipes_to_dxf``) and as a closed
+    ``<PlanFeature>`` in LandXML (``pipes_to_landxml``) so conduit ends sit against visible reference faces in TBC."""
+    name: str
+    corners: np.ndarray        # (4, 3) north, east, z
+    layer: str = "VAULT_BLOCKOUTS"
+    color: str = "0,255,0"     # "R,G,B" for LandXML
+    aci: int = 3               # AutoCAD Color Index for DXF (3 = green)
+
+    @classmethod
+    def wall_rect(cls, name, center_nez, along_ne, width, height, **kw):
+        """Build a vertical rectangular knockout panel centred at ``center_nez = (N, E, Z)``, spanning
+        ``width`` m along horizontal direction ``along_ne = (dN, dE)`` and ``height`` m vertically."""
+        c = np.asarray(center_nez, float)
+        u = np.asarray(along_ne, float)[:2]
+        un = math.hypot(u[0], u[1])
+        if un <= 1e-12:
+            raise ValueError("along_ne must be non-zero")
+        u = u / un
+        hw, hh = float(width) / 2.0, float(height) / 2.0
+        pts = np.array([
+            [c[0] - hw * u[0], c[1] - hw * u[1], c[2] - hh],
+            [c[0] + hw * u[0], c[1] + hw * u[1], c[2] - hh],
+            [c[0] + hw * u[0], c[1] + hw * u[1], c[2] + hh],
+            [c[0] - hw * u[0], c[1] - hw * u[1], c[2] + hh],
+        ], float)
+        return cls(name=name, corners=pts, **kw)
+
+
+def _as_blockout(item):
+    if isinstance(item, Blockout):
+        return item
+    name, quad = item
+    return Blockout(name=str(name), corners=np.asarray(quad, float))
+
+
 def offset_segments(segments, h_off, v_off=0.0):
     """Parallel 3D offset of line/curve segments: ``h_off`` m horizontally (+ right), ``v_off`` m up.
 
@@ -293,13 +332,19 @@ def min_pipe_clearance(pipes, step=None):
 
 def pipes_to_dxf(path, pipes, n_circ=16, n_rails=8, include_centerlines=True,
                  include_rails=True, include_rings=True, include_mesh=True,
-                 layer_prefix="PIPE"):
-    """Write 3D pipe centrelines, longitudinal rails, cross-section rings, and 3D polyface meshes
-    to a universal R12 (AC1009) DXF file (CAD X=East, Y=North, Z=Elevation)."""
+                 layer_prefix="PIPE", blockouts=()):
+    """Write 3D pipe centrelines, longitudinal rails, cross-section rings, 3D polyface meshes, and optional
+    ``blockouts`` (``Blockout`` or ``(name, quad_nez)``) to a universal R12 (AC1009) DXF file (X=East, Y=North, Z=Elev)."""
     lay_cl = f"{layer_prefix}_CL"
     lay_rails = f"{layer_prefix}_RAILS"
     lay_rings = f"{layer_prefix}_RINGS"
     lay_mesh = f"{layer_prefix}_MESH"
+
+    blks = [_as_blockout(b) for b in blockouts]
+    extra_layers = {}
+    for b in blks:
+        if b.layer not in (lay_cl, lay_rails, lay_rings, lay_mesh) and b.layer not in extra_layers:
+            extra_layers[b.layer] = b.aci
 
     out = [
         "0", "SECTION", "2", "HEADER",
@@ -307,15 +352,19 @@ def pipes_to_dxf(path, pipes, n_circ=16, n_rails=8, include_centerlines=True,
         "9", "$INSUNITS", "70", "6",
         "0", "ENDSEC",
         "0", "SECTION", "2", "TABLES",
-        "0", "TABLE", "2", "LAYER", "70", "4",
+        "0", "TABLE", "2", "LAYER", "70", str(4 + len(extra_layers)),
         "0", "LAYER", "2", lay_cl, "70", "0", "62", "6", "6", "CONTINUOUS",
         "0", "LAYER", "2", lay_rails, "70", "0", "62", "2", "6", "CONTINUOUS",
         "0", "LAYER", "2", lay_rings, "70", "0", "62", "3", "6", "CONTINUOUS",
         "0", "LAYER", "2", lay_mesh, "70", "0", "62", "4", "6", "CONTINUOUS",
+    ]
+    for lay, aci in extra_layers.items():
+        out.extend(["0", "LAYER", "2", lay, "70", "0", "62", str(aci), "6", "CONTINUOUS"])
+    out.extend([
         "0", "ENDTAB",
         "0", "ENDSEC",
         "0", "SECTION", "2", "ENTITIES",
-    ]
+    ])
 
     def add_poly3d(layer, color, pts_nez, closed=False):
         flag = "9" if closed else "8"
@@ -361,6 +410,15 @@ def pipes_to_dxf(path, pipes, n_circ=16, n_rails=8, include_centerlines=True,
                                     "73", str(v2 + 1), "74", str(v3 + 1)])
                 out.extend(["0", "SEQEND", "8", lay_mesh])
 
+    for b in blks:
+        q = np.asarray(b.corners, float)
+        if q.shape != (4, 3):
+            raise ValueError(f"blockout {b.name!r}: expected (4, 3) corners, got {q.shape}")
+        out.extend(["0", "3DFACE", "8", b.layer, "62", str(b.aci)])
+        for k, (n, e, z) in enumerate(q):
+            out.extend([str(10 + k), f"{e:.5f}", str(20 + k), f"{n:.5f}", str(30 + k), f"{z:.5f}"])
+        add_poly3d(b.layer, b.aci, np.vstack([q, q[0]]), closed=True)
+
     out.extend(["0", "ENDSEC", "0", "EOF"])
     with open(path, "w", encoding="ascii", newline="\r\n") as fh:
         fh.write("\n".join(out) + "\n")
@@ -368,8 +426,8 @@ def pipes_to_dxf(path, pipes, n_circ=16, n_rails=8, include_centerlines=True,
 
 
 def pipes_to_landxml(path, pipes, n_circ=16, n_rails=8, include_centerlines=True,
-                     include_rails=True, include_rings=False, project_name=""):
-    """Write 3D pipe centrelines, rails, and optional rings to a TBC-ready LandXML 1.2 file.
+                     include_rails=True, include_rings=False, project_name="", blockouts=()):
+    """Write 3D pipe centrelines, rails, optional rings, and optional ``blockouts`` to a TBC-ready LandXML 1.2 file.
 
     Pipes with ``segments`` (``Pipe.from_segments``) get analytical ``<Line>``/``<Curve>`` centrelines and
     rails (concentric arcs, exact radii R -/+ offset); others get the swept polylines.
@@ -400,5 +458,14 @@ def pipes_to_landxml(path, pipes, n_circ=16, n_rails=8, include_centerlines=True
                     name=f"{pipe.name}_ring_{idx}", points=ring,
                     layer="PIPE_RINGS", color="0,255,0", closed=True,
                 ))
+    for item in blockouts:
+        b = _as_blockout(item)
+        q = np.asarray(b.corners, float)
+        if q.shape != (4, 3):
+            raise ValueError(f"blockout {b.name!r}: expected (4, 3) corners, got {q.shape}")
+        features.append(PlanFeature(
+            name=b.name, points=np.vstack([q, q[0]]),
+            layer=b.layer, color=b.color, closed=True,
+        ))
     write_plan_features(path, features, application="surfpatch", project_name=project_name)
     return path
