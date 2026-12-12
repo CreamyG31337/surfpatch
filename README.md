@@ -408,9 +408,10 @@ jxl_shots = io.read_jxl("field.jxl")                                    # Trimbl
 rtk_pts = io.decode_job_rtk("backup.job", r"PT-\d{3}", (45, 46), (-120, -119), dst_crs="EPSG:32611")
 res = volreport.run("job.json", out_dir="out")          # 3-page volume report PDFs; returns per-report metrics
 maputil.north_arrow(ax); maputil.coord_grid(ax); maputil.scale_bar(ax)
-pipes.pipes_to_dxf("pipes.dxf", [pipes.Pipe("PF1", cl_nez, 0.103)])      # miter-correct rings at bends
+pipes.pipes_to_dxf("pipes.dxf", [pipes.Pipe("PF1", cl_nez, 0.103)], blockouts=[blk])  # + 3D vault knockout faces
 p = pipes.Pipe.from_segments("PF1", line_curve_segs, 0.103)             # true arcs: rails written as <Curve>
-pipes.pipes_to_landxml("pipes.xml", [p]); pipes.min_pipe_clearance([p, q])   # exact segment-segment gap
+pipes.pipes_to_landxml("pipes.xml", [p], blockouts=[blk]); pipes.min_pipe_clearance([p, q])
+msg = io.read_msg("field_note.msg", extract_dir="out")                  # pure-Python Outlook .msg reader
 pdfmarkup.overlay_boundaries("plan.pdf", "marked.pdf", pages_georef, layers)  # + "legend_rect" per page
 chk = lazcheck.check_laz_bias("flight.laz", "control.csv", classes=(2,))
 pair = lazcheck.check_laz_pair("nov.laz", "oct.laz", cell=1.0)

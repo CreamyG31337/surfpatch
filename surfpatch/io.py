@@ -649,3 +649,191 @@ def decode_job_rtk(path, name_re, base_lat_deg, base_lon_deg, *,
             "base": (math.degrees(la), math.degrees(lo), bh),
         })
     return out
+
+
+# ---------------------------------------------------------------- Outlook .msg (pure-Python OLE2)
+
+def read_msg(path, extract_dir=None):
+    """Parse an Outlook OLE2 ``.msg`` file using the Python standard library only.
+
+    Returns ``{"subject", "sender", "body_text", "body_html", "text", "attachments"}`` where ``text`` is
+    plain text (falling back to HTML-stripped ``body_html``) and each attachment is
+    ``{"name", "size", "data", "saved_to"}``. When ``extract_dir`` is given, attachments are written there."""
+    import struct
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if data[:8] != b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        raise ValueError(f"Not an OLE2 .msg file: {path}")
+
+    sector_shift = struct.unpack_from("<H", data, 30)[0]
+    mini_sector_shift = struct.unpack_from("<H", data, 32)[0]
+    sector_size = 1 << sector_shift
+    mini_sector_size = 1 << mini_sector_shift
+    first_dir_sector = struct.unpack_from("<I", data, 48)[0]
+    mini_cutoff = struct.unpack_from("<I", data, 56)[0]
+    first_minifat_sector = struct.unpack_from("<I", data, 60)[0]
+    num_minifat_sectors = struct.unpack_from("<I", data, 64)[0]
+    first_difat_sector = struct.unpack_from("<I", data, 68)[0]
+    num_difat_sectors = struct.unpack_from("<I", data, 72)[0]
+
+    def read_sector(sec_id):
+        off = (sec_id + 1) * sector_size
+        return data[off:off + sector_size]
+
+    fat_sectors = list(struct.unpack_from("<109I", data, 76))
+    difat_sec = first_difat_sector
+    for _ in range(num_difat_sectors):
+        if difat_sec >= 0xFFFFFFFE:
+            break
+        buf = read_sector(difat_sec)
+        count = (sector_size // 4) - 1
+        fat_sectors.extend(struct.unpack_from(f"<{count}I", buf, 0))
+        difat_sec = struct.unpack_from("<I", buf, count * 4)[0]
+    fat_sectors = [s for s in fat_sectors if s < 0xFFFFFFFC]
+
+    fat = []
+    for s in fat_sectors:
+        buf = read_sector(s)
+        fat.extend(struct.unpack_from(f"<{sector_size // 4}I", buf, 0))
+
+    def read_chain(start_sec, max_len=None):
+        out_b = bytearray()
+        sec = start_sec
+        seen = set()
+        while sec < 0xFFFFFFFE and sec not in seen:
+            seen.add(sec)
+            out_b.extend(read_sector(sec))
+            if max_len is not None and len(out_b) >= max_len:
+                return bytes(out_b[:max_len])
+            if sec >= len(fat):
+                break
+            sec = fat[sec]
+        return bytes(out_b[:max_len] if max_len is not None else out_b)
+
+    dir_bytes = read_chain(first_dir_sector)
+    entries = []
+    for idx, off in enumerate(range(0, len(dir_bytes), 128)):
+        ent = dir_bytes[off:off + 128]
+        if len(ent) < 128:
+            break
+        name_len = struct.unpack_from("<H", ent, 64)[0]
+        obj_type = ent[66]
+        left_sib, right_sib, child = struct.unpack_from("<III", ent, 68)
+        name = ent[:max(0, name_len - 2)].decode("utf-16-le", errors="replace") if obj_type != 0 else ""
+        start_sec = struct.unpack_from("<I", ent, 116)[0]
+        size = struct.unpack_from("<I", ent, 120)[0] if sector_size == 512 else struct.unpack_from("<Q", ent, 120)[0]
+        entries.append({
+            "idx": idx, "name": name, "type": obj_type,
+            "left": left_sib, "right": right_sib, "child": child,
+            "start": start_sec, "size": size,
+        })
+
+    if not entries:
+        raise ValueError(f"Empty OLE2 directory in {path}")
+    root = entries[0]
+    mini_stream = read_chain(root["start"], root["size"]) if root["size"] > 0 else b""
+    minifat = []
+    if num_minifat_sectors > 0 and first_minifat_sector < 0xFFFFFFFE:
+        mf_bytes = read_chain(first_minifat_sector)
+        minifat = list(struct.unpack_from(f"<{len(mf_bytes) // 4}I", mf_bytes, 0))
+
+    def read_mini_chain(start_sec, size):
+        out_b = bytearray()
+        sec = start_sec
+        seen = set()
+        while sec < 0xFFFFFFFE and sec not in seen and len(out_b) < size:
+            seen.add(sec)
+            off = sec * mini_sector_size
+            out_b.extend(mini_stream[off:off + mini_sector_size])
+            if sec >= len(minifat):
+                break
+            sec = minifat[sec]
+        return bytes(out_b[:size])
+
+    def read_stream(ent):
+        if ent["size"] < mini_cutoff:
+            return read_mini_chain(ent["start"], ent["size"])
+        return read_chain(ent["start"], ent["size"])
+
+    def collect_children(node_idx, prefix=""):
+        if node_idx >= len(entries) or node_idx == 0xFFFFFFFF:
+            return []
+        res, stack, visited = [], [node_idx], set()
+        while stack:
+            i = stack.pop()
+            if i == 0xFFFFFFFF or i >= len(entries) or i in visited:
+                continue
+            visited.add(i)
+            e = entries[i]
+            full = f"{prefix}/{e['name']}" if prefix else e["name"]
+            res.append((full, e))
+            if e["left"] != 0xFFFFFFFF:
+                stack.append(e["left"])
+            if e["right"] != 0xFFFFFFFF:
+                stack.append(e["right"])
+            if e["type"] == 1 and e["child"] != 0xFFFFFFFF:
+                res.extend(collect_children(e["child"], full))
+        return res
+
+    all_nodes = collect_children(root["child"])
+    subject, sender, body_text, body_html = "", "", "", ""
+    for full, e in all_nodes:
+        if e["type"] != 2 or "/" in full or not full.startswith("__substg1.0_"):
+            continue
+        tag = full[12:16].upper()
+        ptype = full[16:20].upper()
+        raw = read_stream(e)
+        dec = "utf-16-le" if ptype == "001F" else "cp1252"
+        if tag == "1000" and ptype in ("001F", "001E"):
+            body_text = raw.decode(dec, errors="replace").rstrip("\x00")
+        elif tag == "1013":
+            if ptype == "0102":
+                body_html = raw.decode("utf-8", errors="replace")
+            elif ptype in ("001F", "001E"):
+                body_html = raw.decode(dec, errors="replace")
+        elif tag == "0037":
+            subject = raw.decode(dec, errors="replace").rstrip("\x00")
+        elif tag in ("0C1A", "0C1F") and not sender:
+            sender = raw.decode(dec, errors="replace").rstrip("\x00")
+
+    attach_groups = {}
+    for full, e in all_nodes:
+        if full.startswith("__attach_version1.0_#") and "/" in full:
+            grp, leaf = full.split("/", 1)
+            attach_groups.setdefault(grp, {})[leaf] = e
+
+    attachments = []
+    if extract_dir is not None:
+        os.makedirs(str(extract_dir), exist_ok=True)
+    for grp, leaves in sorted(attach_groups.items()):
+        fname = None
+        for k in ("__substg1.0_3707001F", "__substg1.0_3704001F", "__substg1.0_3707001E"):
+            if k in leaves:
+                raw = read_stream(leaves[k])
+                fname = raw.decode("utf-16-le" if k.endswith("1F") else "cp1252", errors="replace").rstrip("\x00")
+                break
+        if "__substg1.0_37010102" in leaves:
+            raw = read_stream(leaves["__substg1.0_37010102"])
+            safe_name = os.path.basename(fname or f"{grp}.bin")
+            saved_to = None
+            if extract_dir is not None:
+                dest = os.path.join(str(extract_dir), safe_name)
+                with open(dest, "wb") as out_f:
+                    out_f.write(raw)
+                saved_to = dest
+            attachments.append({"name": safe_name, "size": len(raw), "data": raw, "saved_to": saved_to})
+
+    text = body_text
+    if not text and body_html:
+        txt = re.sub(r"<style.*?</style>", "", body_html, flags=re.S | re.I)
+        txt = re.sub(r"<[^>]+>", "\n", txt)
+        text = re.sub(r"\n{3,}", "\n\n", txt).strip()
+
+    return {
+        "subject": subject,
+        "sender": sender,
+        "body_text": body_text,
+        "body_html": body_html,
+        "text": text,
+        "attachments": attachments,
+    }

@@ -155,3 +155,34 @@ def test_vertical_riser_sweep_has_zero_twist():
     diff_xy = sw["rings"][-1, :, :2] - sw["rings"][-2, :, :2]
     assert np.max(np.abs(diff_xy)) == pytest.approx(0.0, abs=1e-9)
 
+
+def test_blockouts_dxf_and_landxml(tmp_path):
+    from surfpatch.pipes import Blockout
+    from rxlkit.landxml import read_plan_features
+    import ezdxf
+
+    p = Pipe("C1", np.array([[1000.0, 2000.0, 100.0], [1005.0, 2000.0, 100.0]]), 0.1143)
+    blk = Blockout.wall_rect("KO_NORTH", (1005.0, 2000.0, 100.0), (0.0, 1.0), width=0.34, height=0.52)
+    assert blk.corners.shape == (4, 3)
+    assert blk.corners[:, 2].max() - blk.corners[:, 2].min() == pytest.approx(0.52)
+    assert blk.corners[:, 1].max() - blk.corners[:, 1].min() == pytest.approx(0.34)
+
+    dxf_path = tmp_path / "with_ko.dxf"
+    xml_path = tmp_path / "with_ko.xml"
+    pipes_to_dxf(dxf_path, [p], include_rings=False, include_mesh=False, blockouts=[blk])
+    pipes_to_landxml(xml_path, [p], include_rails=False, blockouts=[blk])
+
+    doc = ezdxf.readfile(str(dxf_path))
+    faces = [e for e in doc.modelspace() if e.dxftype() == "3DFACE" and e.dxf.layer == "VAULT_BLOCKOUTS"]
+    outlines = [e for e in doc.modelspace() if e.dxftype() == "POLYLINE" and e.dxf.layer == "VAULT_BLOCKOUTS"]
+    assert len(faces) == 1
+    assert len(outlines) == 1
+
+    feats = read_plan_features(str(xml_path))
+    ko_feats = [f for f in feats if f.name == "KO_NORTH"]
+    assert len(ko_feats) == 1
+    assert ko_feats[0].layer == "VAULT_BLOCKOUTS"
+    assert ko_feats[0].points[:, 2].min() == pytest.approx(100.0 - 0.26)
+    assert ko_feats[0].points[:, 2].max() == pytest.approx(100.0 + 0.26)
+
+
