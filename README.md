@@ -400,6 +400,12 @@ from surfpatch import cc, cfmap, tinbuild, fielddata, volreport, maputil, pipes,
 d = cc.c2m(points_enz, V_enz, F)                        # signed cloud-to-mesh via CloudCompare -SILENT (+ = normal side)
 r = cfmap.run("site_cfmap.json", ["scan.csv"], "out")   # same as the cfmap command; returns paths + stats
 bot, lid = tinbuild.depression(P_bot, [rim, bring], rim)
+P, F = tinbuild.tin_max_edge(shots.points, max_edge=5.0)                # weld + max-edge + CCW clean_tin
+ring = tinbuild.keyhole_ring(fp_lift.difference(pad_poly))              # single closed ring around interior hole(s)
+Pc, Fc = tinbuild.composite_tin((Pi, Fi), (Po, Fo), gap=0.005)          # plane-preserving inner-over-outer TIN
+bands = tinbuild.stack_lifts(z_base, [z_lift1, z_lift2])                # monotonic stacked lift bands for sections
+jxl_shots = io.read_jxl("field.jxl")                                    # Trimble Access JobXML -> Shots (N, E, Z)
+rtk_pts = io.decode_job_rtk("backup.job", r"PT-\d{3}", (45, 46), (-120, -119), dst_crs="EPSG:32611")
 res = volreport.run("job.json", out_dir="out")          # 3-page volume report PDFs; returns per-report metrics
 maputil.north_arrow(ax); maputil.coord_grid(ax); maputil.scale_bar(ax)
 pipes.pipes_to_dxf("pipes.dxf", [pipes.Pipe("PF1", cl_nez, 0.103)])      # miter-correct rings at bends

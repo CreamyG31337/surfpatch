@@ -497,3 +497,155 @@ def ortho_crop(image, bbox_en, cache=None, downsample=2):
         with open(cache_str + ".json", "w", encoding="utf-8") as fh:
             json.dump(list(ext), fh)
     return crop, ext
+
+
+# ---------------------------------------------------------------- Trimble Access (.jxl / .job)
+
+def read_jxl_records(path, include_deleted=False):
+    """Read computed grid points from a Trimble Access JobXML (.jxl) `<FieldBook>/<PointRecord>` list.
+
+    Returns a list of dicts `{name, code, method, time, N, E, Z}`. Later records with the same point name
+    overwrite earlier ones (matching Trimble Access export order). Deleted records are skipped unless
+    `include_deleted=True`."""
+    root = ET.parse(str(path)).getroot()
+    fb = root.find("FieldBook")
+    container = fb if fb is not None else root
+    pts = {}
+    for p in container.iter("PointRecord"):
+        if not include_deleted and (p.findtext("Deleted") or "").strip().lower() == "true":
+            continue
+        name = (p.findtext("Name") or "").strip()
+        g = p.find("ComputedGrid")
+        if not name or g is None:
+            continue
+        n_txt, e_txt = g.findtext("North"), g.findtext("East")
+        if n_txt in (None, "") or e_txt in (None, ""):
+            continue
+        z_txt = g.findtext("Elevation")
+        pts[name] = {
+            "name": name,
+            "code": (p.findtext("Code") or "").strip(),
+            "method": (p.findtext("Method") or "").strip(),
+            "time": p.get("TimeStamp") or "",
+            "N": float(n_txt),
+            "E": float(e_txt),
+            "Z": float(z_txt) if z_txt not in (None, "") else float("nan"),
+        }
+    return list(pts.values())
+
+
+def read_jxl(path, include_deleted=False):
+    """Read computed grid points from a Trimble Access JobXML (.jxl) as a `Shots` object (N, E, Z)."""
+    recs = read_jxl_records(path, include_deleted=include_deleted)
+    names = [r["name"] for r in recs]
+    codes = [r["code"] for r in recs]
+    pts = np.array([(r["N"], r["E"], r["Z"]) for r in recs], float).reshape(-1, 3)
+    return Shots(names, pts, codes, str(path))
+
+
+def job_strings(path, min_len=4):
+    """Extract unique printable ASCII strings (length >= `min_len`) from a binary Trimble Access `.job` file,
+    preserving first-seen order (useful for inspecting point names, codes, and job metadata without TBC)."""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    seen, out = set(), []
+    rx = re.compile(rb"[ -~]{%d,}" % int(min_len))
+    for m in rx.finditer(data):
+        s = m.group().decode("ascii", errors="ignore").strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+_GRS80_A = 6378137.0
+_GRS80_E2 = (1.0 / 298.257222101) * (2.0 - 1.0 / 298.257222101)
+
+
+def _geo2ecef(lat_rad, lon_rad, h):
+    n = _GRS80_A / math.sqrt(1.0 - _GRS80_E2 * math.sin(lat_rad) ** 2)
+    return (
+        (n + h) * math.cos(lat_rad) * math.cos(lon_rad),
+        (n + h) * math.cos(lat_rad) * math.sin(lon_rad),
+        (n * (1.0 - _GRS80_E2) + h) * math.sin(lat_rad),
+    )
+
+
+def _ecef2geo(x, y, z):
+    lon = math.atan2(y, x)
+    p = math.hypot(x, y)
+    lat = math.atan2(z, p * (1.0 - _GRS80_E2))
+    for _ in range(10):
+        n = _GRS80_A / math.sqrt(1.0 - _GRS80_E2 * math.sin(lat) ** 2)
+        h = p / math.cos(lat) - n
+        lat = math.atan2(z, p * (1.0 - _GRS80_E2 * n / (n + h)))
+    return lat, lon, h
+
+
+def decode_job_rtk(path, name_re, base_lat_deg, base_lon_deg, *,
+                   src_crs="EPSG:4326", dst_crs=None, shift=(0.0, 0.0, 0.0),
+                   max_baseline=5000.0, vec_offsets=(56, 64, 72)):
+    """Decode GNSS RTK rover points from a binary Trimble Access `.job` file without TBC.
+
+    Scans for base-station `(lat_rad, lon_rad, h_ell)` double triples inside `base_lat_deg = (min_deg, max_deg)`
+    and `base_lon_deg = (min_deg, max_deg)`, then adds each rover point's ECEF baseline vector `(dX, dY, dZ)`
+    stored as little-endian doubles at `vec_offsets` bytes past the start of each `name_re` match.
+
+    When `dst_crs` is given (e.g. `"EPSG:3157"`), transforms `(lon_deg, lat_deg)` via `pyproj` and applies
+    `shift = (dN, dE, dZ)` (datum/geoid calibration fitted on a job that also has a CSV export).
+    Returns a list of dicts `{name, lat_deg, lon_deg, h_ell, N, E, Z, vec, base}` (`N/E` are None when `dst_crs`
+    is None)."""
+    import struct
+    with open(path, "rb") as fh:
+        data = fh.read()
+    lat_lo, lat_hi = math.radians(base_lat_deg[0]), math.radians(base_lat_deg[1])
+    lon_lo, lon_hi = math.radians(base_lon_deg[0]), math.radians(base_lon_deg[1])
+
+    bases = []
+    for off in range(0, max(0, len(data) - 23)):
+        la, lo = struct.unpack_from("<dd", data, off)
+        if lat_lo < la < lat_hi and lon_lo < lo < lon_hi:
+            h = struct.unpack_from("<d", data, off + 16)[0]
+            if math.isfinite(h) and -500.0 < h < 10000.0:
+                bases.append((off, la, lo, h))
+
+    xf = None
+    if dst_crs:
+        from pyproj import Transformer
+        xf = Transformer.from_crs(src_crs, dst_crs, always_xy=True)
+
+    pat = name_re.encode("ascii") if isinstance(name_re, str) else name_re
+    max_off = max(vec_offsets) + 8
+    dn, de, dz = (float(shift[0]), float(shift[1]), float(shift[2]))
+    out = []
+    for m in re.finditer(pat, data):
+        o = m.start()
+        if o + max_off > len(data):
+            continue
+        v = [struct.unpack_from("<d", data, o + k)[0] for k in vec_offsets]
+        if not all(math.isfinite(x) and 1e-4 < abs(x) < max_baseline for x in v):
+            continue
+        prev = [b for b in bases if b[0] < o]
+        if not prev:
+            continue
+        _, la, lo, bh = prev[-1]
+        bx, by, bz = _geo2ecef(la, lo, bh)
+        rlat, rlon, rh = _ecef2geo(bx + v[0], by + v[1], bz + v[2])
+        lat_d, lon_d = math.degrees(rlat), math.degrees(rlon)
+        if xf is not None:
+            e, n = xf.transform(lon_d, lat_d)
+            n_val, e_val = n + dn, e + de
+        else:
+            n_val, e_val = None, None
+        out.append({
+            "name": m.group().decode("ascii", errors="replace"),
+            "lat_deg": lat_d,
+            "lon_deg": lon_d,
+            "h_ell": rh,
+            "N": n_val,
+            "E": e_val,
+            "Z": rh + dz,
+            "vec": tuple(v),
+            "base": (math.degrees(la), math.degrees(lo), bh),
+        })
+    return out
