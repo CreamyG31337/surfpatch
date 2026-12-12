@@ -511,6 +511,109 @@ def cmd_cogo(a):
         print(f"wrote {path}")
 
 
+def cmd_contours(a):
+    from . import drafting
+    _utf8()
+    res = drafting.run_contours(
+        a.surface, interval=a.interval, out_dir=a.out, name=a.name,
+        surface_name=a.surface_name, major_every=a.major, min_len=a.min_len, title=a.title,
+    )
+    print(f"extracted {res['count']} contours")
+    for k in ("dxf", "xml", "pdf"):
+        print(f"wrote {res[k]}")
+
+
+def cmd_surf_intersect(a):
+    from . import drafting
+    _utf8()
+    res = drafting.run_surf_intersect(
+        a.surface_a, a.surface_b, out_dir=a.out, name=a.name,
+        name_a=a.name_a, name_b=a.name_b, min_len=a.min_len,
+    )
+    print(f"found {res['count']} intersection polyline(s), total {res['total_length_m']:.2f} m")
+    for k in ("dxf", "xml", "csv"):
+        print(f"wrote {res[k]}")
+
+
+def cmd_offset_slope(a):
+    from . import drafting
+    _utf8()
+    res = drafting.run_offset_slope(
+        a.lines, dist=a.dist, out_dir=a.out, side=a.side, dz=a.dz, slope=a.slope,
+        direction="down" if a.down else "up", layers=a.layer, name=a.name,
+    )
+    print(f"offset {res['count']} line(s)")
+    for k in ("dxf", "xml", "csv"):
+        print(f"wrote {res[k]}")
+
+
+def cmd_surf_to_grid(a):
+    from . import drafting
+    _utf8()
+    off_range = tuple(float(v) for v in a.off_range.split(",")) if a.off_range else (-10.0, 10.0)
+    sta_range = tuple(float(v) for v in a.sta_range.split(",")) if a.sta_range else None
+    res = drafting.run_surf_to_grid(
+        a.surface, out_dir=a.out, spacing=a.spacing, alignment_path=a.alignment,
+        alignment_name=a.alignment_name, sta_step=a.sta_step, off_step=a.off_step,
+        off_range=off_range, sta_range=sta_range, surface_name=a.surface_name,
+        prefix=a.prefix, name=a.name,
+    )
+    print(f"sampled {res['count']} grid point(s)")
+    for k in ("csv", "dxf"):
+        print(f"wrote {res[k]}")
+
+
+def cmd_lineclean(a):
+    from . import lineclean
+    _utf8()
+    res = lineclean.run_lineclean(
+        a.input, out_dir=a.out, join_tol=a.join, weed_xy=a.weed, weed_z=a.weed_z,
+        do_check_crossings=not a.no_crossings, do_break_crossings=a.break_crossings,
+        layers=a.layer, name=a.name,
+    )
+    print(f"lines {res['lines_in']} -> {res['lines_out']} | vertices {res['vertices_in']} -> {res['vertices_out']} | crossings {res['crossings']}")
+    for k in ("dxf", "xml", "crossings_csv"):
+        if res.get(k):
+            print(f"wrote {res[k]}")
+
+
+def cmd_bestfit(a):
+    from . import lineclean
+    _utf8()
+    res = lineclean.run_bestfit(a.input, mode=a.mode, out_dir=a.out, name=a.name, title=a.title)
+    if a.mode == "line":
+        print(f"bestfit line: az {res['azimuth_dms']}, len {res['length_m']:.3f} m, RMS {res['rms_m']*1000:.1f} mm")
+    else:
+        print(f"bestfit arc: R {res['radius_m']:.4f} m, delta {res['delta_deg']:.2f} deg, RMS {res['rms_m']*1000:.1f} mm")
+    for k in ("dxf", "csv", "pdf"):
+        print(f"wrote {res[k]}")
+
+
+def cmd_fit(a):
+    from . import cloudgeom
+    _utf8()
+    p0 = p1 = None
+    if a.section:
+        vals = [float(v) for v in a.section.split(",")]
+        if len(vals) != 4:
+            sys.exit("--section requires N0,E0,N1,E1")
+        p0, p1 = (vals[0], vals[1]), (vals[2], vals[3])
+    res = cloudgeom.run_fit(
+        a.input, mode=a.mode, out_dir=a.out, name=a.name, axis_hint=a.axis,
+        slice_z=a.slice_z, slice_p0=p0, slice_p1=p1,
+        half_thickness=a.half_thickness, bin_step=a.bin_step, closed=a.closed, title=a.title,
+    )
+    if a.mode == "plane":
+        print(f"plane: tilt {res['tilt_deg']:.2f} deg, RMS {res['rms_m']*1000:.1f} mm, range {res['flatness_range_m']*1000:.1f} mm")
+    elif a.mode == "cylinder":
+        print(f"cylinder: D {res['diameter_m']:.4f} m, len {res['length_m']:.3f} m, tilt {res['tilt_from_vertical_deg']:.2f} deg, RMS {res['rms_m']*1000:.1f} mm")
+    else:
+        print(f"slice: {res['vertices']} vertices, length {res['length_m']:.2f} m")
+    for k in ("pdf", "dxf", "xml", "csv", "json"):
+        if res.get(k):
+            print(f"wrote {res[k]}")
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -737,6 +840,88 @@ def main(argv=None):
     sp = sub.add_parser("multilift", help="11x17 multi-lift stacked volume report PDF + schedule CSV")
     sp.set_defaults(fn=cmd_multilift)
     sp.add_argument("config", help="JSON config (base, lifts[], optional alignment, exclude DXF, sections[])")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("contours", help="extract major/minor contours from a TIN -> DXF, LandXML, 11x17 PDF")
+    sp.set_defaults(fn=cmd_contours)
+    sp.add_argument("surface", help="LandXML TIN or DXF mesh")
+    sp.add_argument("--interval", type=float, required=True, help="contour interval, m (e.g. 0.5)")
+    sp.add_argument("--major", type=int, default=5, help="major contour every N intervals (default 5)")
+    sp.add_argument("--min-len", type=float, default=0.5, help="drop contour slivers shorter than this, m")
+    sp.add_argument("--surface-name", help="surface name when file holds several")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("surf-intersect", help="exact 3D daylight/intersection polyline where two TINs cross")
+    sp.set_defaults(fn=cmd_surf_intersect)
+    sp.add_argument("surface_a", help="first LandXML TIN or DXF mesh")
+    sp.add_argument("surface_b", help="second LandXML TIN or DXF mesh")
+    sp.add_argument("--name-a", help="surface name in surface_a")
+    sp.add_argument("--name-b", help="surface name in surface_b")
+    sp.add_argument("--min-len", type=float, default=0.2, help="drop segments shorter than this, m")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("offset-slope", help="3D parallel offset of linework by (H, dZ) or (H, slope H:V or %%)")
+    sp.set_defaults(fn=cmd_offset_slope)
+    sp.add_argument("lines", help="DXF or LandXML PlanFeatures")
+    sp.add_argument("--dist", type=float, required=True, help="horizontal offset distance, m")
+    sp.add_argument("--side", choices=["left", "right", "out", "in"], default="right")
+    sp.add_argument("--dz", type=float, help="vertical shift, m")
+    sp.add_argument("--slope", help="slope H:V (e.g. 2:1) or percent (e.g. -2%%)")
+    sp.add_argument("--down", action="store_true", help="apply unsigned slope downward (default upward)")
+    sp.add_argument("--layer", nargs="+", help="only these layers (wildcards ok)")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("surf-to-grid", help="sample a TIN on a regular N/E or station/offset grid -> CSV + DXF")
+    sp.set_defaults(fn=cmd_surf_to_grid)
+    sp.add_argument("surface", help="LandXML TIN or DXF mesh")
+    sp.add_argument("--spacing", type=float, help="regular N/E grid spacing, m")
+    sp.add_argument("--alignment", help=".rxl or LandXML alignment for station/offset grid")
+    sp.add_argument("--alignment-name", help="alignment name if file holds several")
+    sp.add_argument("--sta-step", type=float, default=10.0, help="station interval, m (default 10)")
+    sp.add_argument("--off-step", type=float, default=2.0, help="offset interval, m (default 2)")
+    sp.add_argument("--off-range", default="-10,10", help="offset min,max m (default -10,10)")
+    sp.add_argument("--sta-range", help="optional station min,max m")
+    sp.add_argument("--surface-name", help="surface name if file holds several")
+    sp.add_argument("--prefix", default="G", help="point ID prefix (default G)")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("lineclean", help="Smart Join, 2D/3D Optimize/Weed, and Crossing Breakline QA")
+    sp.set_defaults(fn=cmd_lineclean)
+    sp.add_argument("input", help="DXF or LandXML PlanFeatures")
+    sp.add_argument("--join", type=float, help="Smart Join endpoint snap tolerance, m (e.g. 0.05)")
+    sp.add_argument("--weed", type=float, help="Optimize/Weed horizontal tolerance, m (e.g. 0.01)")
+    sp.add_argument("--weed-z", type=float, default=0.005, help="grade-break vertical tolerance, m (default 0.005)")
+    sp.add_argument("--no-crossings", action="store_true", help="skip crossing breakline check")
+    sp.add_argument("--break-crossings", action="store_true", help="auto-split lines at crossings")
+    sp.add_argument("--layer", nargs="+", help="only these layers (wildcards ok)")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("bestfit", help="best-fit straight line or circular arc to surveyed points -> DXF, CSV, PDF")
+    sp.set_defaults(fn=cmd_bestfit)
+    sp.add_argument("input", help="CSV of points or DXF POINTs")
+    sp.add_argument("--mode", choices=["line", "arc"], required=True)
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("fit", help="point cloud geometry QC: plane flatness/plumbness, cylinder/pipe, or cloud slice")
+    sp.set_defaults(fn=cmd_fit)
+    sp.add_argument("input", help="LAS/LAZ point cloud, CSV, or DXF POINTs")
+    sp.add_argument("--mode", choices=["plane", "cylinder", "slice"], required=True)
+    sp.add_argument("--axis", choices=["vertical", "horizontal"], help="optional cylinder axis hint")
+    sp.add_argument("--slice-z", type=float, help="horizontal slice elevation, m")
+    sp.add_argument("--section", help="vertical slice endpoints N0,E0,N1,E1")
+    sp.add_argument("--half-thickness", type=float, default=0.05, help="slice half-thickness, m (default 0.05)")
+    sp.add_argument("--bin-step", type=float, default=0.10, help="slice vertex spacing, m (default 0.10)")
+    sp.add_argument("--closed", action="store_true", help="treat horizontal slice as closed loop (shaft/column)")
+    sp.add_argument("--title")
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--name", help="output file stem")
 
