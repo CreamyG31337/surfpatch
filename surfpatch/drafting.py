@@ -796,3 +796,86 @@ def run_surf_to_grid(
     write_pnezd(csv_path, pts_tuples)
     write_lines_dxf(dxf_path, [], points=[(r["id"], r["n"], r["e"], r["z"], "GRID_POINTS") for r in rows])
     return {"count": len(rows), "csv": csv_path, "dxf": dxf_path}
+
+
+# ---------------------------------------------------------------- 5. Slope Hachures (RPS rps-532)
+
+
+def _nearest_point_on_polyline(pt_ne: np.ndarray, poly_pts: np.ndarray) -> np.ndarray:
+    """Return the 3D point on polyline `poly_pts` (m, 3) closest in 2D plan to `pt_ne` (N, E)."""
+    best_d2 = float("inf")
+    best_p = poly_pts[0]
+    for i in range(len(poly_pts) - 1):
+        a, b = poly_pts[i], poly_pts[i + 1]
+        ab = b[:2] - a[:2]
+        L2 = float(ab[0] ** 2 + ab[1] ** 2)
+        t = 0.0 if L2 < 1e-12 else max(0.0, min(1.0, float(np.dot(pt_ne - a[:2], ab) / L2)))
+        q = a + t * (b - a)
+        d2 = float((q[0] - pt_ne[0]) ** 2 + (q[1] - pt_ne[1]) ** 2)
+        if d2 < best_d2:
+            best_d2 = d2
+            best_p = q
+    return best_p
+
+
+def generate_hachures(
+    top_line: Line,
+    toe_line: Line,
+    step: float = 2.0,
+    short_ratio: float = 0.5,
+    long_ratio: float = 0.95,
+    layer: str = "SLOPE_HACHURES",
+) -> list[Line]:
+    """Generate alternating long/short CAD slope indicator ticks from `top_line` toward `toe_line` (RPS rps-532)."""
+    if step <= 0:
+        raise ValueError(f"hachure step must be > 0, got {step}")
+    top_pts = top_line.ring() if top_line.closed else top_line.pts
+    toe_pts = toe_line.ring() if toe_line.closed else toe_line.pts
+    if len(top_pts) < 2 or len(toe_pts) < 2:
+        raise ValueError("top_line and toe_line each need at least 2 vertices")
+
+    d = np.diff(top_pts[:, :2], axis=0)
+    seg_l = np.hypot(d[:, 0], d[:, 1])
+    cum = np.concatenate([[0.0], np.cumsum(seg_l)])
+    total_l = float(cum[-1])
+    if total_l < step:
+        return []
+
+    dists = np.arange(0.5 * step, total_l, step)
+    ticks: list[Line] = []
+    for idx, s in enumerate(dists, 1):
+        si = int(np.searchsorted(cum, s, side="right")) - 1
+        si = max(0, min(si, len(top_pts) - 2))
+        s0, s1 = cum[si], cum[si + 1]
+        t = (s - s0) / (s1 - s0) if s1 > s0 else 0.0
+        p_top = top_pts[si] + t * (top_pts[si + 1] - top_pts[si])
+        p_toe = _nearest_point_on_polyline(p_top[:2], toe_pts)
+        ratio = long_ratio if (idx % 2 == 1) else short_ratio
+        p_end = p_top + ratio * (p_toe - p_top)
+        ticks.append(Line(name=f"HACH_{idx}", pts=np.vstack([p_top, p_end]), layer=layer, closed=False))
+    return ticks
+
+
+def run_hachures(
+    top_path: str,
+    toe_path: str,
+    out_dir: str,
+    step: float = 2.0,
+    short_ratio: float = 0.5,
+    top_layer: str | None = None,
+    toe_layer: str | None = None,
+    name: str | None = None,
+) -> dict:
+    """CLI runner for `surfpatch hachures` -> DXF + LandXML."""
+    tops = read_lines(top_path, layers=[top_layer] if top_layer else None)
+    toes = read_lines(toe_path, layers=[toe_layer] if toe_layer else None)
+    if not tops or not toes:
+        raise ValueError("need at least one top line and one toe line")
+    ticks = generate_hachures(tops[0], toes[0], step=step, short_ratio=short_ratio)
+    stem = name or os.path.splitext(os.path.basename(top_path))[0]
+    os.makedirs(out_dir, exist_ok=True)
+    dxf_path = os.path.join(out_dir, f"{stem}_hachures.dxf")
+    xml_path = os.path.join(out_dir, f"{stem}_hachures.xml")
+    write_lines_dxf(dxf_path, [tops[0], toes[0]] + ticks)
+    write_lines_landxml(xml_path, ticks)
+    return {"count": len(ticks), "dxf": dxf_path, "xml": xml_path}

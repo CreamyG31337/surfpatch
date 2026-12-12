@@ -690,6 +690,67 @@ def cmd_unroll(a):
         print(f"wrote {res[k]}")
 
 
+def cmd_cloudprep(a):
+    from . import cloudprep
+    _utf8()
+    res = cloudprep.run_cloudprep(
+        a.input, out_dir=a.out, thin_m=a.thin, do_sor=a.sor, sor_k=a.sor_k, sor_std=a.sor_std,
+        do_ground=a.ground, ground_cell=a.ground_cell, ground_dz=a.ground_dz,
+        do_walls_floors=a.walls_floors, build_tin=a.tin, tin_max_edge=a.max_edge, name=a.name,
+    )
+    print(f"cloudprep: {res['points_in']:,} -> {res['points_out']:,} points")
+    for k in ("ground", "cloud", "floors", "walls", "tin", "json"):
+        if res.get(k):
+            print(f"wrote {res[k]}")
+
+
+def cmd_hachures(a):
+    from . import drafting
+    _utf8()
+    res = drafting.run_hachures(
+        a.top, a.toe, out_dir=a.out, step=a.step, short_ratio=a.short_ratio,
+        top_layer=a.top_layer, toe_layer=a.toe_layer, name=a.name,
+    )
+    print(f"generated {res['count']} slope hachure ticks")
+    for k in ("dxf", "xml"):
+        print(f"wrote {res[k]}")
+
+
+def cmd_jxl2csv(a):
+    from . import io as spio
+    from .linework import write_pnezd
+    _utf8()
+    pts = spio.read_jxl(a.jxl)
+    out = a.out or (os.path.splitext(a.jxl)[0] + ".csv")
+    write_pnezd(out, [(p["id"], p["n"], p["e"], p["z"], p.get("code", "")) for p in pts])
+    print(f"exported {len(pts)} points -> {out}")
+
+
+def cmd_job_inspect(a):
+    from . import io as spio
+    from .linework import write_pnezd
+    _utf8()
+    pts = spio.decode_job_rtk(a.job, crs=a.crs, shift=(a.shift_n, a.shift_e, a.shift_z))
+    print(f"decoded {len(pts)} RTK GNSS point(s) from {os.path.basename(a.job)}")
+    if a.out:
+        write_pnezd(a.out, [(p["id"], p["n"], p["e"], p["z"], p.get("code", "")) for p in pts])
+        print(f"wrote {a.out}")
+
+
+def cmd_read_msg(a):
+    from . import io as spio
+    _utf8()
+    m = spio.read_msg(a.msg, extract_dir=a.extract)
+    print(f"Subject: {m.get('subject', '')}")
+    print(f"From:    {m.get('sender', '')}")
+    print(f"To:      {m.get('to', '')}")
+    if m.get("attachments"):
+        print(f"Attachments ({len(m['attachments'])}): {', '.join(m['attachments'])}")
+    body = (m.get("body") or "").strip()
+    if body:
+        print("\n" + body[:1200])
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -1069,6 +1130,52 @@ def main(argv=None):
     sp.add_argument("--title")
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("cloudprep", help="point cloud thinning, SOR noise filter, bare-earth ground, walls/floors")
+    sp.set_defaults(fn=cmd_cloudprep)
+    sp.add_argument("input", help="LAS/LAZ point cloud, CSV, or DXF POINTs")
+    sp.add_argument("--thin", type=float, help="uniform voxel thinning spacing, m (e.g. 0.10)")
+    sp.add_argument("--sor", action="store_true", help="run statistical outlier removal (noise filter)")
+    sp.add_argument("--sor-k", type=int, default=12, help="SOR neighbour count (default 12)")
+    sp.add_argument("--sor-std", type=float, default=2.5, help="SOR std-dev multiplier (default 2.5)")
+    sp.add_argument("--ground", action="store_true", help="extract bare-earth ground points")
+    sp.add_argument("--ground-cell", type=float, default=0.5, help="ground grid cell, m (default 0.5)")
+    sp.add_argument("--ground-dz", type=float, default=0.25, help="max height above ground envelope, m (default 0.25)")
+    sp.add_argument("--walls-floors", action="store_true", help="segment floors vs walls by local PCA normal")
+    sp.add_argument("--tin", action="store_true", help="also build a LandXML TIN from the output cloud")
+    sp.add_argument("--max-edge", type=float, default=5.0, help="max TIN edge length, m (default 5.0)")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("hachures", help="generate CAD slope indicator ticks (hachures) between top and toe lines")
+    sp.set_defaults(fn=cmd_hachures)
+    sp.add_argument("top", help="top-of-slope DXF or LandXML PlanFeatures")
+    sp.add_argument("toe", help="toe-of-slope DXF or LandXML PlanFeatures")
+    sp.add_argument("--step", type=float, default=2.0, help="spacing between ticks along top, m (default 2.0)")
+    sp.add_argument("--short-ratio", type=float, default=0.5, help="short tick length ratio (default 0.5)")
+    sp.add_argument("--top-layer", help="filter top file to this layer")
+    sp.add_argument("--toe-layer", help="filter toe file to this layer")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("jxl2csv", help="export Trimble Access .jxl job points to PNEZD CSV")
+    sp.set_defaults(fn=cmd_jxl2csv)
+    sp.add_argument("jxl", help="Trimble Access .jxl file")
+    sp.add_argument("--out", help="output CSV path (default: <jxl>.csv)")
+
+    sp = sub.add_parser("job-inspect", help="decode Trimble Access binary .job RTK GNSS points to PNEZD CSV")
+    sp.set_defaults(fn=cmd_job_inspect)
+    sp.add_argument("job", help="Trimble Access .job file")
+    sp.add_argument("--crs", default="EPSG:3157", help="projected CRS (default EPSG:3157)")
+    sp.add_argument("--shift-n", type=float, default=0.0, help="site calibration dN, m")
+    sp.add_argument("--shift-e", type=float, default=0.0, help="site calibration dE, m")
+    sp.add_argument("--shift-z", type=float, default=0.0, help="site calibration dZ, m")
+    sp.add_argument("--out", help="optional output CSV path")
+
+    sp = sub.add_parser("read-msg", help="read Outlook .msg email metadata/body and optionally extract attachments")
+    sp.set_defaults(fn=cmd_read_msg)
+    sp.add_argument("msg", help="Outlook .msg file")
+    sp.add_argument("--extract", help="optional folder to extract attachments into")
 
     a = ap.parse_args(argv)
     try:
