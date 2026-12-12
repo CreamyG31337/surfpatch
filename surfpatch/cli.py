@@ -632,6 +632,64 @@ def cmd_flatness(a):
         print(f"wrote {res[k]}")
 
 
+def cmd_slopes(a):
+    from . import slopes
+    _utf8()
+    breaks = [float(x) for x in a.breaks.split(",")] if a.breaks else None
+    res = slopes.run_slopes(
+        a.surface, out_dir=a.out, unit=a.unit, breaks=breaks,
+        boundary_path=a.boundary, surface_name=a.surface_name, name=a.name, title=a.title,
+    )
+    u = "deg" if a.unit == "deg" else "%"
+    print(f"slopes ({u}): plan {res['plan_area_m2']:,.1f} m2, 3D {res['surface_area_m2']:,.1f} m2, mean {res['mean_slope']:.1f} {u}, max {res['max_slope']:.1f} {u}")
+    for k in ("pdf", "csv", "json"):
+        print(f"wrote {res[k]}")
+
+
+def cmd_sections(a):
+    from . import sections
+    _utf8()
+    sta_range = tuple(float(v) for v in a.sta_range.split(",")) if a.sta_range else None
+    res = sections.run_sections(
+        a.alignment, a.surface_a, out_dir=a.out, surface_b=a.surface_b,
+        sta_step=a.step, half_width=a.half_width, off_step=a.off_step, sta_range=sta_range,
+        label_a=a.label_a, label_b=a.label_b, name_a=a.name_a, name_b=a.name_b,
+        half_thick=a.half_thick, name=a.name, title=a.title,
+    )
+    msg = f"extracted {res['station_count']} sections"
+    if "cum_fill_m3" in res:
+        msg += f" | AEA Fill {res['cum_fill_m3']:,.1f} m3, Cut {res['cum_cut_m3']:,.1f} m3, Net {res['cum_net_m3']:+,.1f} m3"
+    print(msg)
+    for k in ("pdf", "csv", "dxf"):
+        print(f"wrote {res[k]}")
+
+
+def cmd_vol_datum(a):
+    from . import stockpile
+    _utf8()
+    if a.datum is None and not a.base_plane:
+        sys.exit("vol-datum requires --datum Z or --base-plane")
+    res = stockpile.run_vol_datum(
+        a.surface, out_dir=a.out, datum=a.datum, use_base_plane=a.base_plane,
+        boundary_path=a.boundary, surface_name=a.surface_name, name=a.name, title=a.title,
+    )
+    print(f"above {res['volume_above_m3']:,.2f} m3 | below {res['volume_below_m3']:,.2f} m3 | net {res['net_volume_m3']:+,.2f} m3")
+    for k in ("pdf", "json"):
+        print(f"wrote {res[k]}")
+
+
+def cmd_unroll(a):
+    from . import unroll
+    _utf8()
+    res = unroll.run_unroll(
+        a.input, out_dir=a.out, design_radius=a.radius, axis_hint=a.axis,
+        tol_mm=a.tol_mm, name=a.name, title=a.title,
+    )
+    print(f"unrolled {res['count']:,} pts | R={res['design_radius_m']:.4f} m | RMS {res['rms_mm']:.1f} mm | {res['pct_in_tol']:.1f}% in +/-{res['tol_mm']:g} mm")
+    for k in ("pdf", "csv", "json"):
+        print(f"wrote {res[k]}")
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -958,6 +1016,56 @@ def main(argv=None):
     sp.add_argument("--metric", action="store_true", help="use ASTM E1155M (300 mm step) instead of E1155 (1 ft step)")
     sp.add_argument("--target-ff", type=float, help="specified FF target (e.g. 35 or 50)")
     sp.add_argument("--target-fl", type=float, help="specified FL target (e.g. 25 or 35)")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("slopes", help="slope analysis map & area-by-slope-range table -> 11x17 PDF, CSV, JSON")
+    sp.set_defaults(fn=cmd_slopes)
+    sp.add_argument("surface", help="LandXML TIN or DXF mesh")
+    sp.add_argument("--unit", choices=["deg", "pct"], default="deg", help="slope unit (default deg)")
+    sp.add_argument("--breaks", help="comma-separated band breaks (e.g. 5,15,30,45)")
+    sp.add_argument("--boundary", help="optional DXF/LandXML closed polygon")
+    sp.add_argument("--surface-name", help="surface name if file holds several")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("sections", help="cross-sections along an alignment/polyline + section comparison (AEA volumes)")
+    sp.set_defaults(fn=cmd_sections)
+    sp.add_argument("alignment", help=".rxl, LandXML Alignment, or DXF/LandXML polyline")
+    sp.add_argument("surface_a", help="primary surface (LandXML TIN, DXF mesh, or LAS/LAZ/CSV cloud)")
+    sp.add_argument("surface_b", nargs="?", help="optional comparison surface (as-built / final)")
+    sp.add_argument("--step", type=float, default=10.0, help="station interval, m (default 10)")
+    sp.add_argument("--half-width", type=float, default=15.0, help="section half-width each side, m (default 15)")
+    sp.add_argument("--off-step", type=float, default=0.5, help="offset sample spacing, m (default 0.5)")
+    sp.add_argument("--sta-range", help="optional station min,max m")
+    sp.add_argument("--label-a", help="legend label for surface_a")
+    sp.add_argument("--label-b", help="legend label for surface_b")
+    sp.add_argument("--name-a", help="surface name inside surface_a")
+    sp.add_argument("--name-b", help="surface name inside surface_b")
+    sp.add_argument("--half-thick", type=float, default=0.25, help="point cloud slice half-thickness, m (default 0.25)")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("vol-datum", help="exact TIN volume above/below a datum elevation or sloped base plane")
+    sp.set_defaults(fn=cmd_vol_datum)
+    sp.add_argument("surface", help="LandXML TIN or DXF mesh")
+    sp.add_argument("--datum", type=float, help="flat reference elevation, m")
+    sp.add_argument("--base-plane", action="store_true", help="fit sloped base plane through TIN perimeter (stockpiles)")
+    sp.add_argument("--boundary", help="optional DXF/LandXML closed polygon")
+    sp.add_argument("--surface-name", help="surface name if file holds several")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("unroll", help="unroll cylindrical/tunnel/shaft cloud into radial deviation map -> PDF, CSV, JSON")
+    sp.set_defaults(fn=cmd_unroll)
+    sp.add_argument("input", help="LAS/LAZ point cloud, CSV, or DXF POINTs")
+    sp.add_argument("--radius", type=float, help="design radius, m (default: fitted radius)")
+    sp.add_argument("--axis", choices=["vertical", "horizontal"], help="optional cylinder axis hint")
+    sp.add_argument("--tol-mm", type=float, default=25.0, help="radial tolerance, +/- mm (default 25)")
     sp.add_argument("--title")
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--name", help="output file stem")
