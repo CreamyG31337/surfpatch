@@ -350,6 +350,17 @@ def cmd_volreport(a):
               f"max {kind} {r['max_' + kind]:.2f}  net {kind} {r['net']:.1f}{extra}")
 
 
+def cmd_multilift(a):
+    from . import multilift
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    r = multilift.run(a.config, a.out, name=a.name)
+    for row in r["lifts"]:
+        print(f"{row['name']}: fill {row['fill']:.1f} m3  cut {row['cut']:.1f} m3  "
+              f"area {row['area']:.1f} m2  cumul {row['cumul_fill']:.1f} m3")
+    print(f"TOTAL: fill {r['total_fill']:.1f} m3, cut {r['total_cut']:.1f} m3 ({r['pages']} pages)\nwrote {r['pdf']}\n      {r['csv']}")
+
+
 def cmd_seccheck(a):
     from pathlib import Path
     from . import seccheck
@@ -720,6 +731,12 @@ def main(argv=None):
     sp.set_defaults(fn=cmd_cogo)
     sp.add_argument("script", help="command file (commands: see the README or surfpatch/cogo.py)")
     sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("multilift", help="11x17 multi-lift stacked volume report PDF + schedule CSV")
+    sp.set_defaults(fn=cmd_multilift)
+    sp.add_argument("config", help="JSON config (base, lifts[], optional alignment, exclude DXF, sections[])")
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--name", help="output file stem")
 
