@@ -30,6 +30,7 @@ python -m surfpatch mtx-to-xyz GRID.MTX [OUT.xyz]                               
 python -m surfpatch cfmap    CONFIG.json SCAN.csv|.laz [...] --out DIR [--name STEM] [--engine section]
 python -m surfpatch volreport JOB.json [NAME...] [--out DIR] [--overwrite]        3-page TIN-to-TIN volume report PDFs
                                                     (existing PDFs are kept unless --overwrite)
+python -m surfpatch multilift CONFIG.json --out DIR [--name STEM]                 11x17 multi-lift stacked volume report PDF + CSV
 python -m surfpatch lazcheck FLIGHT.laz --control CTRL.csv [--radius 0.5] [--classes 2] [--stat plane|median|low]
                                                     vertical bias & planar tilt vs control (robust local plane per point)
 python -m surfpatch lazcheck NEW.laz --against OLD.laz [--cell 1]                 flight vs flight: lowest-per-cell difference,
