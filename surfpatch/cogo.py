@@ -37,6 +37,13 @@ Lines and curves (each command names what it makes)
     trim L CUTTER start|end                           keep that end of L
     extend L BOUNDARY start|end
     join NAME E1 E2 ... [tol MM]                      one polyline from pieces that meet end to end
+    offset-slope NAME ENT D left|right (dz DZ | slope S [up|down])   3D parallel offset with vertical shift or slope
+    reverse ENT                                       flip direction of a line, arc, or polyline
+    explode PREFIX ENT                                split a polyline into individual named segments PREFIX1..
+    break NAME1 NAME2 ENT (at P | dist D)             split a line or polyline at point P or distance D (m)
+    densify NAME ENT every STEP                       resample line/polyline every STEP m (interpolating Z)
+    weed NAME ENT tol XY [z Z]                        simplify polyline preserving horizontal shape and grade breaks
+    hachures PREFIX TOP TOE step S [short R]          alternating slope ticks from TOP toward TOE
     copy NAME ENT dn DN de DE [dz DZ]      move ENT dn DN de DE [dz DZ]
     rotate NAME ENT about P angle A                   copy, turned A degrees clockwise about P
     mirror NAME ENT axis L                            copy, reflected through line L
@@ -313,7 +320,7 @@ class Cogo:
             self.log.append((no, line, out))
 
     def do(self, t):
-        cmd = t[0].lower()
+        cmd = t[0].lower().replace("-", "_")
         fn = getattr(self, "c_" + cmd, None)
         if fn is None:
             raise CogoError(f"unknown command {t[0]!r}")
@@ -802,6 +809,191 @@ class Cogo:
                 raise CogoError(f"nothing named {n!r}")
         return "deleted " + ", ".join(a)
 
+    # ------------------------------------------------------------ TBC / RPS linework extensions
+    def c_offset_slope(self, a):
+        from .drafting import _parse_slope_dz
+        if len(a) < 6:
+            raise CogoError("offset-slope NAME ENT D left|right (dz DZ | slope S [up|down])")
+        name, src = a[0], a[1]
+        dist_m = self._num(a[2], "distance")
+        self.c_offset(a[:4])
+        kv = _kv(a[4:])
+        if "dz" in kv:
+            v_shift = self._num(kv["dz"], "dz")
+        elif "slope" in kv:
+            direction = "down" if "down" in [x.lower() for x in a[4:]] else "up"
+            v_shift = _parse_slope_dz(dist_m, kv["slope"], direction=direction)
+        else:
+            raise CogoError("offset-slope needs dz DZ or slope S")
+        ez = self.ents[name]["z"]
+        if ez is not None:
+            self.ents[name]["z"] = [None if z is None else z + v_shift for z in ez]
+        return f"offset-slope {name} from {src}: {dist_m:.3f} m {a[3].lower()}, dZ {v_shift:+.3f} m"
+
+    def c_reverse(self, a):
+        cad = self.cad
+        name = a[0]
+        e = self.ent(name)
+        g = e["geom"]
+        if isinstance(g, cad.Seg):
+            new = cad.line(g.b, g.a, layer=g.layer, name=g.name)
+        elif isinstance(g, cad.Arc):
+            a0 = math.degrees(math.atan2(g.end.y - g.center.y, g.end.x - g.center.x))
+            a1 = math.degrees(math.atan2(g.start.y - g.center.y, g.start.x - g.center.x))
+            new = cad.arc_center(g.center, g.radius, a0, a1, not g.ccw, layer=g.layer, name=g.name)
+        else:
+            verts = list(reversed(g.vertices))
+            b_src = list(g.bulges) if g.bulges else [0.0] * len(g.vertices)
+            if g.closed:
+                bulges = [-b for b in reversed(b_src)]
+            else:
+                bulges = [-b for b in reversed(b_src[:-1])] + [0.0]
+            new = cad.Polyline2D(verts, bulges, g.closed, layer=g.layer, name=g.name)
+        e["geom"] = new
+        if e["z"] is not None:
+            e["z"] = list(reversed(e["z"]))
+        return f"reversed {name}"
+
+    def c_explode(self, a):
+        cad = self.cad
+        if len(a) < 2:
+            raise CogoError("explode PREFIX ENT")
+        prefix, src = a[0], a[1]
+        e = self.ent(src)
+        els = elements(e["geom"])
+        ez = e["z"]
+        created = []
+        for idx, (kind, obj, _) in enumerate(els, 1):
+            nm = f"{prefix}{idx}"
+            if kind == "L":
+                geom = cad.line(obj[0], obj[1], layer=self.layer, name=nm)
+            else:
+                geom = _renamed(obj, nm, self.layer)
+            z_pair = None
+            if ez is not None and len(ez) >= idx + 1:
+                z_pair = [ez[idx - 1], ez[idx]]
+            elif ez is not None and len(ez) == 1:
+                z_pair = [ez[0], ez[0]]
+            self.add_ent(nm, geom, z_pair)
+            created.append(nm)
+        return f"exploded {src} -> {len(created)} piece(s): {', '.join(created[:6])}{'...' if len(created) > 6 else ''}"
+
+    def c_break(self, a):
+        cad = self.cad
+        if len(a) < 5:
+            raise CogoError("break NAME1 NAME2 ENT (at P | dist D)")
+        n1, n2, src = a[0], a[1], a[2]
+        e = self.ent(src)
+        g = e["geom"]
+        L_mm = length(g)
+        mode = a[3].lower()
+        if mode == "dist":
+            d_mm = self._num(a[4], "dist") * 1000.0
+        elif mode == "at":
+            p, _ = self.pt(a[4])
+            d_mm = _proj_ch(g, p, cad)
+        else:
+            raise CogoError("break needs `at P` or `dist D`")
+        if d_mm <= 1e-3 or d_mm >= L_mm - 1e-3:
+            raise CogoError(f"break distance {d_mm/1000:.3f} m is outside {src} (length {L_mm/1000:.3f} m)")
+
+        p_mid, _ = point_at(g, d_mm)
+        z_mid = self.z_at(src, d_mm)
+        pts = node_points(cad, g)
+        chs = node_chainages(g)
+        ez = e["z"]
+
+        pts1, z1 = [], []
+        pts2, z2 = [], []
+        for idx, (pt, ch) in enumerate(zip(pts, chs)):
+            zv = ez[idx] if (ez is not None and idx < len(ez)) else None
+            if ch < d_mm - 1e-6:
+                pts1.append(pt)
+                z1.append(zv)
+            elif ch > d_mm + 1e-6:
+                pts2.append(pt)
+                z2.append(zv)
+        pts1.append(p_mid)
+        z1.append(z_mid)
+        pts2.insert(0, p_mid)
+        z2.insert(0, z_mid)
+
+        g1 = cad.line(pts1[0], pts1[1]) if len(pts1) == 2 else cad.Polyline2D(pts1, [], False)
+        g2 = cad.line(pts2[0], pts2[1]) if len(pts2) == 2 else cad.Polyline2D(pts2, [], False)
+        self.add_ent(n1, g1, z1 if any(z is not None for z in z1) else None)
+        self.add_ent(n2, g2, z2 if any(z is not None for z in z2) else None)
+        return f"broke {src} at {d_mm/1000:.3f} m -> {n1}, {n2}"
+
+    def c_densify(self, a):
+        cad = self.cad
+        if len(a) < 4 or a[2].lower() != "every":
+            raise CogoError("densify NAME ENT every STEP")
+        name, src = a[0], a[1]
+        step_mm = self._num(a[3], "step") * 1000.0
+        if step_mm <= 0:
+            raise CogoError("densify step must be > 0")
+        e = self.ent(src)
+        g = e["geom"]
+        L_mm = length(g)
+        n_seg = max(1, int(math.ceil(L_mm / step_mm)))
+        ds = [L_mm * i / n_seg for i in range(n_seg + 1)]
+        pts = [point_at(g, d)[0] for d in ds]
+        zs = [self.z_at(src, d) for d in ds]
+        poly = cad.Polyline2D(pts, [], False)
+        self.add_ent(name, poly, zs if any(z is not None for z in zs) else None)
+        return f"densified {src} -> {name} ({len(pts)} vertices, step {L_mm/1000/n_seg:.3f} m)"
+
+    def c_weed(self, a):
+        from .lineclean import weed_line
+        from .linework import Line
+        cad = self.cad
+        if len(a) < 4:
+            raise CogoError("weed NAME ENT tol XY [z Z]")
+        name, src = a[0], a[1]
+        kv = _kv(a[2:])
+        tol_xy = self._num(kv.get("tol", a[3]), "tol")
+        tol_z = self._num(kv["z"], "z") if "z" in kv else 0.005
+        e = self.ent(src)
+        pts = node_points(cad, e["geom"])
+        ez = e["z"] or [None] * len(pts)
+        site_pts = []
+        for pt, z in zip(pts, ez):
+            n_val, e_val = self.S(pt)
+            site_pts.append([n_val, e_val, float("nan") if z is None else float(z)])
+        closed = bool(getattr(e["geom"], "closed", False))
+        w = weed_line(Line(src, np.asarray(site_pts, float), layer=self.layer, closed=closed), tol_xy=tol_xy, tol_z=tol_z)
+        lpts = [self.L(p[0], p[1]) for p in w.pts]
+        zs = [None if not np.isfinite(p[2]) else float(p[2]) for p in w.pts]
+        poly = cad.Polyline2D(lpts, [], closed)
+        self.add_ent(name, poly, zs if any(z is not None for z in zs) else None)
+        return f"weeded {src} ({len(pts)} -> {len(lpts)} vertices) -> {name}"
+
+    def c_hachures(self, a):
+        from .drafting import generate_hachures
+        from .linework import Line
+        cad = self.cad
+        if len(a) < 5:
+            raise CogoError("hachures PREFIX TOP TOE step S [short R]")
+        prefix, top_nm, toe_nm = a[0], a[1], a[2]
+        kv = _kv(a[3:])
+        step = self._num(kv.get("step", a[4]), "step")
+        short_r = self._num(kv["short"], "short") if "short" in kv else 0.5
+
+        def _to_line(nm):
+            e = self.ent(nm)
+            pts = node_points(cad, e["geom"])
+            ez = e["z"] or [None] * len(pts)
+            arr = np.array([[*self.S(p), 0.0 if z is None else float(z)] for p, z in zip(pts, ez)], float)
+            return Line(nm, arr, layer=self.layer, closed=bool(getattr(e["geom"], "closed", False)))
+
+        ticks = generate_hachures(_to_line(top_nm), _to_line(toe_nm), step=step, short_ratio=short_r)
+        for idx, tk in enumerate(ticks, 1):
+            nm = f"{prefix}{idx}"
+            p0 = self.L(tk.pts[0, 0], tk.pts[0, 1])
+            p1 = self.L(tk.pts[1, 0], tk.pts[1, 1])
+            self.add_ent(nm, cad.line(p0, p1), [float(tk.pts[0, 2]), float(tk.pts[1, 2])])
+        return f"created {len(ticks)} hachures {prefix}1..{prefix}{len(ticks)}"
+
     # ------------------------------------------------------------ reports
     def c_inverse(self, a):
         from .inverse import inverse
@@ -855,7 +1047,8 @@ def _isnum(s):
 def _kv(tokens):
     """['brg', '45', 'dist', '10', 'closed'] -> {'brg': '45', 'dist': '10', 'closed': True}."""
     keys = {"brg", "az", "dist", "angle", "back", "offset", "on", "near", "z", "dz", "grade", "surf", "zoff",
-            "radius", "delta", "length", "from", "to", "dn", "de", "about", "axis", "tol", "name", "layer"}
+            "radius", "delta", "length", "from", "to", "dn", "de", "about", "axis", "tol", "name", "layer",
+            "slope", "step", "short"}
     out = {}
     i = 0
     while i < len(tokens):
