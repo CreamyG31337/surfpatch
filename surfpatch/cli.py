@@ -614,6 +614,24 @@ def cmd_fit(a):
             print(f"wrote {res[k]}")
 
 
+def cmd_flatness(a):
+    from . import flatness
+    _utf8()
+    res = flatness.run_flatness(
+        a.input, out_dir=a.out, name=a.name, surface_name=a.surface_name,
+        boundary_path=a.boundary, datum=a.datum, cell=a.cell,
+        level_tol_mm=a.level_tol, ruler_m=a.ruler, flat_tol_mm=a.flat_tol,
+        line_spacing_m=a.line_spacing, edge_inset_m=a.edge_inset,
+        metric_astm=a.metric, target_ff=a.target_ff, target_fl=a.target_fl, title=a.title,
+    )
+    lv, se, am = res["levelness"], res["straightedge"], res["astm"]
+    print(f"levelness: {lv['min_mm']:+.1f} to {lv['max_mm']:+.1f} mm ({lv['pct_in_tol']:.1f}% within +/-{lv['tol_mm']:g} mm)")
+    print(f"straightedge ({se['ruler_m']:g} m): max gap {se['max_gap_mm']:.1f} mm ({se['pct_pass']:.1f}% <= {se['tol_mm']:g} mm)")
+    print(f"{am['standard']}: composite FF {am['composite_ff']:.1f} / FL {am['composite_fl']:.1f} ({am['line_count']} lines)")
+    for k in ("pdf", "json", "csv", "dxf"):
+        print(f"wrote {res[k]}")
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -921,6 +939,25 @@ def main(argv=None):
     sp.add_argument("--half-thickness", type=float, default=0.05, help="slice half-thickness, m (default 0.05)")
     sp.add_argument("--bin-step", type=float, default=0.10, help="slice vertex spacing, m (default 0.10)")
     sp.add_argument("--closed", action="store_true", help="treat horizontal slice as closed loop (shaft/column)")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("flatness", help="concrete slab QC: levelness, virtual straightedge (3mm/3m), and ASTM E1155 FF/FL")
+    sp.set_defaults(fn=cmd_flatness)
+    sp.add_argument("input", help="LAS/LAZ point cloud, CSV of shots, DXF POINTs, or LandXML TIN")
+    sp.add_argument("--surface-name", help="surface name if input is a multi-surface LandXML")
+    sp.add_argument("--boundary", help="optional DXF/LandXML closed polygon to clip the slab")
+    sp.add_argument("--datum", type=float, help="design slab elevation, m (default: slab mean)")
+    sp.add_argument("--cell", type=float, default=0.05, help="grid cell size, m (default 0.05)")
+    sp.add_argument("--level-tol", type=float, default=6.0, help="levelness tolerance, +/- mm (default 6.0)")
+    sp.add_argument("--ruler", type=float, default=3.0, help="virtual straightedge length, m (default 3.0)")
+    sp.add_argument("--flat-tol", type=float, default=3.0, help="straightedge gap tolerance, mm (default 3.0)")
+    sp.add_argument("--line-spacing", type=float, default=1.5, help="ASTM E1155 sample line spacing, m (default 1.5)")
+    sp.add_argument("--edge-inset", type=float, default=0.60, help="ASTM E1155 edge inset, m (default 0.60)")
+    sp.add_argument("--metric", action="store_true", help="use ASTM E1155M (300 mm step) instead of E1155 (1 ft step)")
+    sp.add_argument("--target-ff", type=float, help="specified FF target (e.g. 35 or 50)")
+    sp.add_argument("--target-fl", type=float, help="specified FL target (e.g. 25 or 35)")
     sp.add_argument("--title")
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--name", help="output file stem")
