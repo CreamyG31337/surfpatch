@@ -833,6 +833,19 @@ def cmd_devmap(a):
         print(f"wrote {res[k]}")
 
 
+def cmd_icp(a):
+    from . import icp
+    _utf8()
+    res = icp.run_icp(
+        a.reference, a.moving, out_dir=a.out, dof=a.dof, voxel_m=a.voxel,
+        max_dist=a.max_dist, apply_out=a.apply, name=a.name, title=a.title,
+    )
+    print(f"{res['dof']}-DOF ICP ({res['iterations']} iters): dN {res['dn_m']*1000:+.1f}, dE {res['de_m']*1000:+.1f}, dZ {res['dz_m']*1000:+.1f} mm, yaw {res['yaw_deg']:+.4f} deg | RMS {res['rms_before_mm']:.1f} -> {res['rms_after_mm']:.1f} mm")
+    for k in ("pdf", "json", "registered"):
+        if res.get(k):
+            print(f"wrote {res[k]}")
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -1330,6 +1343,18 @@ def main(argv=None):
     sp.add_argument("--mode", choices=["vertical", "3d"], default="vertical", help="vertical dZ (default) or 3D distance")
     sp.add_argument("--tol-mm", type=float, default=25.0, help="tolerance, +/- mm (default 25)")
     sp.add_argument("--surface-name", help="surface name if file holds several")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("icp", help="3/4/6-DOF point-to-plane ICP cloud registration -> 11x17 QC PDF, JSON, registered cloud")
+    sp.set_defaults(fn=cmd_icp)
+    sp.add_argument("reference", help="reference LAS/LAZ/CSV/DXF cloud")
+    sp.add_argument("moving", help="moving LAS/LAZ/CSV/DXF cloud to align")
+    sp.add_argument("--dof", type=int, choices=[3, 4, 6], default=3, help="3=shift only, 4=shift+yaw, 6=full rigid (default 3)")
+    sp.add_argument("--voxel", type=float, default=0.05, help="thinning voxel size for dense clouds, m (default 0.05)")
+    sp.add_argument("--max-dist", type=float, default=0.50, help="max correspondence search distance, m (default 0.50)")
+    sp.add_argument("--apply", action="store_true", help="also write the registered moving cloud")
     sp.add_argument("--title")
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--name", help="output file stem")
