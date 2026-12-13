@@ -751,6 +751,51 @@ def cmd_read_msg(a):
         print("\n" + body[:1200])
 
 
+def cmd_boundary(a):
+    from . import surftools
+    _utf8()
+    res = surftools.run_boundary(a.surface, out_dir=a.out, surface_name=a.surface_name, name=a.name)
+    print(f"extracted {res['outer']} outer boundary loop(s) and {res['holes']} hole(s)")
+    for k in ("dxf", "xml", "csv"):
+        print(f"wrote {res[k]}")
+
+
+def cmd_combine(a):
+    from . import surftools
+    _utf8()
+    res = surftools.run_combine(a.surfaces, out_dir=a.out, mode=a.mode, grid_step=a.grid_step, max_edge=a.max_edge, name=a.name)
+    print(f"combined ({res['mode']}): {res['points']:,} points, {res['triangles']:,} triangles -> {res['xml']}")
+
+
+def cmd_transform(a):
+    from . import transform
+    _utf8()
+    c_src, c_tgt = (a.control[0], a.control[1]) if a.control else (None, None)
+    orig = tuple(float(v) for v in a.origin.split(",")) if a.origin else (0.0, 0.0)
+    res = transform.run_transform(
+        a.input, out_dir=a.out, control_src=c_src, control_tgt=c_tgt, allow_scale=not a.no_scale,
+        dn=a.dn, de=a.de, dz=a.dz, rot_deg=a.rot_deg, scale=a.scale, origin_ne=orig, name=a.name,
+    )
+    if "calibration" in res:
+        c = res["calibration"]
+        print(f"Helmert fit ({c['count']} control): dN {c['dn']:+.4f} m, dE {c['de']:+.4f} m, dZ {c['dz']:+.4f} m, rot {c['rot_dms']}, scale {c['scale_ppm']:+.2f} ppm | RMS H {c['rms_h_mm']:.2f} mm")
+    print(f"wrote {res['output']}")
+    print(f"wrote {res['json']}")
+    if res.get("residuals_csv"):
+        print(f"wrote {res['residuals_csv']}")
+
+
+def cmd_traverse(a):
+    from . import traverse
+    _utf8()
+    start = tuple(float(v) for v in a.start.split(","))
+    close = tuple(float(v) for v in a.close.split(",")) if a.close else None
+    res = traverse.run_traverse(a.legs, start=start, out_dir=a.out, close_target=close, start_id=a.start_id, name=a.name, title=a.title)
+    print(f"traverse ({res['leg_count']} legs, {res['total_length_m']:.2f} m): misclosure {res['misclosure_h_m']*1000:.1f} mm ({res['precision_ratio']})")
+    for k in ("pdf", "csv", "json"):
+        print(f"wrote {res[k]}")
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -1176,6 +1221,46 @@ def main(argv=None):
     sp.set_defaults(fn=cmd_read_msg)
     sp.add_argument("msg", help="Outlook .msg file")
     sp.add_argument("--extract", help="optional folder to extract attachments into")
+
+    sp = sub.add_parser("boundary", help="extract outer perimeter and interior hole polygons of a TIN -> DXF, XML, CSV")
+    sp.set_defaults(fn=cmd_boundary)
+    sp.add_argument("surface", help="LandXML TIN or DXF mesh")
+    sp.add_argument("--surface-name", help="surface name if file holds several")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("combine", help="combine 2+ LandXML TINs (priority overlay, lowest/min, or highest/max)")
+    sp.set_defaults(fn=cmd_combine)
+    sp.add_argument("surfaces", nargs="+", help="2+ LandXML TINs or DXF meshes (base first for priority mode)")
+    sp.add_argument("--mode", choices=["priority", "min", "max"], default="priority")
+    sp.add_argument("--grid-step", type=float, default=0.5, help="grid spacing for min/max mode, m (default 0.5)")
+    sp.add_argument("--max-edge", type=float, help="max triangle edge for min/max mode, m")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output surface stem (default combined)")
+
+    sp = sub.add_parser("transform", help="Helmert 2D/3D site calibration and coordinate transformation (CSV/DXF/XML/LAZ)")
+    sp.set_defaults(fn=cmd_transform)
+    sp.add_argument("input", help="CSV, DXF, LandXML TIN, or LAS/LAZ file to transform")
+    sp.add_argument("--control", nargs=2, metavar=("SRC_CSV", "TGT_CSV"), help="matched control CSVs to solve Helmert fit")
+    sp.add_argument("--no-scale", action="store_true", help="rigid rotation + translation only (scale = 1.0)")
+    sp.add_argument("--dn", type=float, default=0.0, help="northing shift, m")
+    sp.add_argument("--de", type=float, default=0.0, help="easting shift, m")
+    sp.add_argument("--dz", type=float, default=0.0, help="elevation shift, m")
+    sp.add_argument("--rot-deg", type=float, default=0.0, help="clockwise rotation, deg")
+    sp.add_argument("--scale", type=float, default=1.0, help="scale factor (default 1.0)")
+    sp.add_argument("--origin", help="rotation origin N,E (default 0,0)")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("traverse", help="2D/3D Bowditch (Compass) traverse adjustment & 11x17 closure PDF")
+    sp.set_defaults(fn=cmd_traverse)
+    sp.add_argument("legs", help="CSV of traverse legs (columns: to, azimuth|bearing, hd, [dz])")
+    sp.add_argument("--start", required=True, help="start coordinates N,E,Z")
+    sp.add_argument("--close", help="optional closing coordinates N,E,Z (default: closed loop to --start)")
+    sp.add_argument("--start-id", default="START", help="start point ID (default START)")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
 
     a = ap.parse_args(argv)
     try:
