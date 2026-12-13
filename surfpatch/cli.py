@@ -796,6 +796,43 @@ def cmd_traverse(a):
         print(f"wrote {res[k]}")
 
 
+def cmd_profile(a):
+    from . import profile
+    _utf8()
+    sta_range = tuple(float(v) for v in a.sta_range.split(",")) if a.sta_range else None
+    res = profile.run_profile(
+        a.alignment, a.surfaces, out_dir=a.out, step=a.step, offset=a.offset,
+        sta_range=sta_range, labels=a.labels, half_thick=a.half_thick, name=a.name, title=a.title,
+    )
+    print(f"profile: {res['station_count']} stations at offset {res['offset_m']:+.2f} m")
+    for k in ("pdf", "csv", "dxf"):
+        print(f"wrote {res[k]}")
+
+
+def cmd_cutsheet(a):
+    from . import cutsheet
+    _utf8()
+    res = cutsheet.run_cutsheet(
+        a.shots, a.surface, out_dir=a.out, alignment_path=a.alignment,
+        surface_name=a.surface_name, tol_m=a.tol, name=a.name, title=a.title,
+    )
+    print(f"cutsheet: {res['count']} pts | PASS {res['pass_count']} | FAIL {res['fail_count']} | Off {res['off_surface']}")
+    for k in ("xlsx", "csv", "pdf"):
+        print(f"wrote {res[k]}")
+
+
+def cmd_devmap(a):
+    from . import devmap
+    _utf8()
+    res = devmap.run_devmap(
+        a.input, a.surface, out_dir=a.out, mode=a.mode, tol_mm=a.tol_mm,
+        surface_name=a.surface_name, name=a.name, title=a.title,
+    )
+    print(f"devmap ({res['mode']}): {res['valid_points']:,} pts | RMS {res['rms_mm']:.1f} mm | {res['pct_in_tol']:.1f}% within +/-{res['tol_mm']:g} mm")
+    for k in ("pdf", "csv", "dxf", "json"):
+        print(f"wrote {res[k]}")
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -1258,6 +1295,41 @@ def main(argv=None):
     sp.add_argument("--start", required=True, help="start coordinates N,E,Z")
     sp.add_argument("--close", help="optional closing coordinates N,E,Z (default: closed loop to --start)")
     sp.add_argument("--start-id", default="START", help="start point ID (default START)")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("profile", help="longitudinal profile sheet along an alignment/polyline -> 11x17 PDF, CSV, 3D DXF")
+    sp.set_defaults(fn=cmd_profile)
+    sp.add_argument("alignment", help=".rxl, LandXML Alignment, or DXF/LandXML polyline")
+    sp.add_argument("surfaces", nargs="+", help="1+ surfaces (LandXML TIN, DXF mesh, or LAS/LAZ/CSV cloud)")
+    sp.add_argument("--step", type=float, default=1.0, help="station sample interval, m (default 1.0)")
+    sp.add_argument("--offset", type=float, default=0.0, help="offset from CL (+ right, - left), m (default 0)")
+    sp.add_argument("--sta-range", help="optional station min,max m")
+    sp.add_argument("--labels", nargs="+", help="optional legend labels for each surface")
+    sp.add_argument("--half-thick", type=float, default=0.25, help="point cloud slice half-thickness, m")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("cutsheet", help="field grade cut sheet (hub shots vs TIN or .rxl) -> XLSX, CSV, 11x17 PDF")
+    sp.set_defaults(fn=cmd_cutsheet)
+    sp.add_argument("shots", help="field hub/stake shots CSV (PNEZD / header)")
+    sp.add_argument("surface", help="design LandXML TIN or .rxl corridor")
+    sp.add_argument("--alignment", help="optional .rxl or LandXML alignment for Station/Offset")
+    sp.add_argument("--surface-name", help="surface name if file holds several")
+    sp.add_argument("--tol", type=float, default=0.02, help="PASS/FAIL elevation tolerance, m (default 0.02)")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("devmap", help="2.5D/3D point-to-surface deviation map -> 11x17 PDF, outliers CSV/DXF, JSON")
+    sp.set_defaults(fn=cmd_devmap)
+    sp.add_argument("input", help="LAS/LAZ cloud, CSV of shots, or DXF POINTs")
+    sp.add_argument("surface", help="reference LandXML TIN or DXF mesh")
+    sp.add_argument("--mode", choices=["vertical", "3d"], default="vertical", help="vertical dZ (default) or 3D distance")
+    sp.add_argument("--tol-mm", type=float, default=25.0, help="tolerance, +/- mm (default 25)")
+    sp.add_argument("--surface-name", help="surface name if file holds several")
     sp.add_argument("--title")
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--name", help="output file stem")
