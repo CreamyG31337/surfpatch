@@ -38,8 +38,8 @@ def read_cloud_nez(path: str) -> np.ndarray:
             raise ValueError(f"no DXF POINT entities in {path}")
         return np.array([[p[1], p[2], p[3]] for p in pts], float)
     from .io import read_shots
-    _, P = read_shots(path)
-    return np.asarray(P, float)
+    sh = read_shots(path)
+    return np.asarray(sh.points, float)
 
 
 # ---------------------------------------------------------------- 1. Plane fitting

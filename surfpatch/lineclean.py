@@ -505,8 +505,8 @@ def _load_points_any(path: str) -> tuple[list[str], np.ndarray]:
         arr = np.array([[p[1], p[2], p[3]] for p in pts], float)
         return names, arr
     from .io import read_shots
-    names, P = read_shots(path)
-    return list(names), np.asarray(P, float)
+    sh = read_shots(path)
+    return list(sh.name), np.asarray(sh.points, float)
 
 
 def run_bestfit(
