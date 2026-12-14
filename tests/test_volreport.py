@@ -343,6 +343,17 @@ def test_section_station_override(tmp_path):
     assert "Page 4 of 4" in doc[3].get_text()
 
 
+def test_hide_zero_cut(tmp_path):
+    job = volreport.load_job(_build_synthetic_job(tmp_path, logo_value=""))
+    rep = next(r for r in job["reports"] if r["name"] == "26-301 LIFT2")
+    res = volreport.run(job, names=["26-301 LIFT2"], out_dir=tmp_path / "a")[0]
+    assert "\nCut\n" in "\n" + pymupdf.open(res["pdf"])[0].get_text()   # shown by default
+    rep["hide_zero_cut"] = True
+    res = volreport.run(job, names=["26-301 LIFT2"], out_dir=tmp_path / "b")[0]
+    shown = "\nCut\n" in "\n" + pymupdf.open(res["pdf"])[0].get_text()
+    assert shown == (round(res["cut"], 1) != 0.0)
+
+
 def test_page_size_11x17(tmp_path):
     job = volreport.load_job(_build_synthetic_job(tmp_path, logo_value=""))
     job["page_size"] = "11x17"

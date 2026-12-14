@@ -390,7 +390,7 @@ def plan_grid(Pb, Fb, Pt, Ft, boundary, cells=800, min_step=0.02):
 
 def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date=None,
                s_sec=None, plan_step=5.0, half_width=4.5, figsize=(8.5, 11), mode="fill", footprint=None,
-               footprint_label="design footprint"):
+               footprint_label="design footprint", footprint_color="cyan"):
     import matplotlib.pyplot as plt
     import matplotlib.tri as mtri
     words = MODES[mode]
@@ -426,7 +426,7 @@ def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date
     if footprint is not None:
         for k, p in enumerate(getattr(footprint, "geoms", [footprint])):
             x, y = p.exterior.xy
-            ax.plot(np.asarray(x) - ce, np.asarray(y) - cn, "--", color="cyan", lw=1.6, zorder=7,
+            ax.plot(np.asarray(x) - ce, np.asarray(y) - cn, "--", color=footprint_color, lw=1.6, zorder=7,
                     label=footprint_label if k == 0 else None)
         ax.legend(loc="lower right", fontsize=8, framealpha=0.8)
 
@@ -678,10 +678,13 @@ def build_report(job, rep, corridor, out_dir, field=None, ortho_loader=None, sur
     ]
     if mode == "cut":
         lines[4], lines[5] = lines[5], lines[4]
+    if rep.get("hide_zero_cut") and mode == "fill" and round(float(r.cut), 1) == 0.0:
+        lines = [ln for ln in lines if ln[0] != "Cut"]  # a "0.0 m³" cut line says nothing on a fill report
 
     footprint, inside_v = None, None
     fp_path = rep.get("footprint_dxf", job.get("footprint_dxf"))
     fp_label = rep.get("footprint_label", job.get("footprint_label", "design footprint"))
+    fp_color = rep.get("footprint_color", job.get("footprint_color", "cyan"))
     if fp_path:
         footprint = read_footprint(_resolve_path(fp_path, base_dir, "footprint_dxf"))
         c_in, f_in, a_in = volume_inside(initial, final, boundary, footprint)
@@ -786,7 +789,7 @@ def build_report(job, rep, corridor, out_dir, field=None, ortho_loader=None, sur
                 raise ValueError(f"{name}: section_station needs 1-26 stations")
         _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader,
                    ortho_date=ortho_date, s_sec=secs, plan_step=plan_step, half_width=half_w, figsize=figsize,
-                   mode=mode, footprint=footprint, footprint_label=fp_label)
+                   mode=mode, footprint=footprint, footprint_label=fp_label, footprint_color=fp_color)
 
         # Page 3+: cross-sections A-A, B-B, ...
         for i, st in enumerate(secs):
