@@ -480,7 +480,7 @@ def _draw_design(ax, design, s, corridor, zs):
             ax.add_patch(plt.Rectangle((cx - w / 2.0, zp + top - h), w, h,
                                        fc=item.get("fc", "0.75"), ec=item.get("ec", "0.3"),
                                        lw=float(item.get("lw", 0.8)), label=item.get("label")))
-            zs.append(np.array([zp + top - h]))
+            zs.append(np.array([zp + top - h, zp + top]))  # whole box in view (its top was cut off by the frame)
         elif shape == "circles":
             r = float(item["d"]) / 2.0
             xs_c = [float(v) for v in item["x"]]
