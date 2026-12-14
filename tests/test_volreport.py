@@ -61,6 +61,26 @@ def test_ortho_crop_extent_half_pixel(tmp_path):
         assert img2.size == img.size
 
 
+def test_plan_grid_clipped_to_concave_boundary():
+    # one big pair of triangles under an L-shaped boundary: nothing may be coloured in the L's notch, and a 0.5 m step
+    # in the bottom must stay a step (not be smeared across the triangle)
+    N0, E0 = 1000.0, 2000.0
+    Pt = np.array([[N0, E0, 11.0], [N0, E0 + 10, 11.0], [N0 + 10, E0 + 10, 11.0], [N0 + 10, E0, 11.0]])
+    Ft = np.array([[0, 1, 2], [0, 2, 3]])
+    xs = [0, 4.99, 5.01, 10]
+    Pb = np.array([[N0 + y, E0 + x, 10.0 if x < 5 else 10.5] for y in (0, 10) for x in xs])
+    Fb = np.array([[i, i + 1, i + 5] for i in range(3)] + [[i, i + 5, i + 4] for i in range(3)])
+    L = np.array([[E0 + 1, N0 + 1], [E0 + 9, N0 + 1], [E0 + 9, N0 + 4], [E0 + 4, N0 + 4], [E0 + 4, N0 + 9], [E0 + 1, N0 + 9]])
+    g, (e0, n0, e1, n1) = volreport.plan_grid(Pb, Fb, Pt, Ft, L, cells=80)
+    ny, nx = g.shape
+    E, N = np.meshgrid(e0 + (np.arange(nx) + 0.5) * (e1 - e0) / nx, n0 + (np.arange(ny) + 0.5) * (n1 - n0) / ny)
+    notch = (E > E0 + 4.2) & (N > N0 + 4.2)
+    assert np.isnan(g[notch]).all()
+    inside = (E > E0 + 1.2) & (E < E0 + 8.8) & (N > N0 + 1.2) & (N < N0 + 3.8)
+    left, right = inside & (E < E0 + 4.8), inside & (E > E0 + 5.2)
+    assert np.allclose(g[left], 1.0) and np.allclose(g[right], 0.5)
+
+
 def test_deduction_slope_length_on_sloped_profile(tmp_path):
     N0, E0 = 1000.0, 2000.0
     rxl = tmp_path / "sloped.rxl"

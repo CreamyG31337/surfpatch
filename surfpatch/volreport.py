@@ -371,6 +371,23 @@ def volume_inside(initial, final, boundary, footprint):
     return cut, fill, area
 
 
+def plan_grid(Pb, Fb, Pt, Ft, boundary, cells=800, min_step=0.02):
+    """Depth (top - bottom) for the plan view: both TINs sampled at cell centres of a grid over `boundary`
+    ((k, 2) east/north), about `cells` across the longer side (not finer than `min_step` m). Cells outside the
+    boundary or off either TIN are NaN. Returns (grid (ny, nx), (e0, n0, e1, n1) cell-edge extent)."""
+    b = np.asarray(boundary, float)[:, :2]
+    e0, n0 = b.min(axis=0)
+    e1, n1 = b.max(axis=0)
+    step = max(max(e1 - e0, n1 - n0) / cells, min_step)
+    nx, ny = int(np.ceil((e1 - e0) / step)) + 1, int(np.ceil((n1 - n0) / step)) + 1
+    E, N = np.meshgrid(e0 + (np.arange(nx) + 0.5) * step, n0 + (np.arange(ny) + 0.5) * step)
+    E, N = E.ravel(), N.ravel()
+    g = np.full(E.shape, np.nan)
+    k = compare.inside(b, E, N)
+    g[k] = compare.Sampler(Pt, Ft)(E[k], N[k]) - compare.Sampler(Pb, Fb)(E[k], N[k])
+    return g.reshape(ny, nx), (e0, n0, e0 + nx * step, n0 + ny * step)
+
+
 def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date=None,
                s_sec=None, plan_step=5.0, half_width=4.5, figsize=(8.5, 11), mode="fill", footprint=None,
                footprint_label="design footprint"):
@@ -378,8 +395,8 @@ def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date
     import matplotlib.tri as mtri
     words = MODES[mode]
 
-    ztop = compare.Sampler(Pt, Ft)(Pb[:, 1], Pb[:, 0])
-    thick = np.nan_to_num(ztop - Pb[:, 2], nan=0.0)
+    from matplotlib.patches import Polygon as MplPolygon
+    grid, gext = plan_grid(Pb, Fb, Pt, Ft, boundary)
     img, ext = ortho_loader()
     ce, cn = float(boundary[:, 0].mean()), float(boundary[:, 1].mean())
     half = max(float(np.ptp(boundary[:, 0])), float(np.ptp(boundary[:, 1]))) / 2.0 + 8.0
@@ -392,11 +409,17 @@ def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date
         ax.imshow(img, extent=(oe0 - ce, oe1 - ce, on0 - cn, on1 - cn), interpolation="bilinear")
     else:
         ax.set_facecolor("#f2f2f2")
-    tb = mtri.Triangulation(Pb[:, 1] - ce, Pb[:, 0] - cn, Fb)
-    cen = np.c_[Pb[Fb, 1].mean(axis=1) - ce, Pb[Fb, 0].mean(axis=1) - cn]
-    tb.set_mask(~compare.inside(np.c_[boundary[:, 0] - ce, boundary[:, 1] - cn], cen[:, 0], cen[:, 1]))
-    tc = ax.tripcolor(tb, thick, shading="gouraud", cmap=words["cmap"], alpha=0.75, vmin=0)
-    ax.triplot(tb, lw=0.3, color="k", alpha=0.4)
+    # depth = top - bottom sampled on a fine grid, clipped to the boundary (whole TIN faces reach past a concave
+    # boundary, and shading between vertices smears steps in a surface); measured surface's triangles drawn over it
+    clip = MplPolygon(np.c_[boundary[:, 0] - ce, boundary[:, 1] - cn], closed=True, fc="none", ec="none")
+    ax.add_patch(clip)
+    tc = ax.imshow(grid, origin="lower", extent=(gext[0] - ce, gext[2] - ce, gext[1] - cn, gext[3] - cn),
+                   cmap=words["cmap"], alpha=0.75, vmin=0, interpolation="nearest", zorder=2)
+    tc.set_clip_path(clip)
+    Pm, Fm = (Pb, Fb) if mode == "cut" else (Pt, Ft)
+    for ln in ax.triplot(mtri.Triangulation(Pm[:, 1] - ce, Pm[:, 0] - cn, Fm), lw=0.3, color="k", alpha=0.4,
+                         zorder=3):
+        ln.set_clip_path(clip)
     ax.plot(np.r_[boundary[:, 0], boundary[0, 0]] - ce, np.r_[boundary[:, 1], boundary[0, 1]] - cn, "r-", lw=1)
     shots = Pb if mode == "cut" else Pt                  # the surface this report's survey measured
     ax.plot(shots[:, 1] - ce, shots[:, 0] - cn, "o", ms=3.2, mfc="white", mec="black", mew=0.65, zorder=6)
