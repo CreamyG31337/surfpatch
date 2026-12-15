@@ -18,12 +18,41 @@ class Sampler:
 
     def __init__(self, P, F):
         P = np.asarray(P, float)
+        F = np.asarray(F, int)
         self.off = np.array([P[:, 1].mean(), P[:, 0].mean()])
-        tri = Triangulation(P[:, 1] - self.off[0], P[:, 0] - self.off[1], np.asarray(F, int))
-        self._i = LinearTriInterpolator(tri, P[:, 2])
+        self._i = None
+        tri = Triangulation(P[:, 1] - self.off[0], P[:, 0] - self.off[1], F)
+        try:
+            self._i = LinearTriInterpolator(tri, P[:, 2])
+        except RuntimeError:
+            # "Triangulation is invalid": overlapping or degenerate triangles (e.g. a composite of several TINs).
+            # Fall back to an STRtree lookup + barycentric z, which does not need a clean planar mesh.
+            import shapely
+            T = np.stack([P[F][:, :, 1] - self.off[0], P[F][:, :, 0] - self.off[1]], axis=2)   # (m, 3, 2) e/n
+            area2 = ((T[:, 1, 0] - T[:, 0, 0]) * (T[:, 2, 1] - T[:, 0, 1])
+                     - (T[:, 2, 0] - T[:, 0, 0]) * (T[:, 1, 1] - T[:, 0, 1]))
+            ok = np.abs(area2) > 1e-12
+            self._T, self._Z, self._a2 = T[ok], P[F][ok][:, :, 2], area2[ok]
+            self._tree = shapely.STRtree(shapely.polygons(np.concatenate([self._T, self._T[:, :1]], axis=1)))
+
+    def _fallback(self, e, n):
+        import shapely
+        z = np.full(e.shape, np.nan)
+        pi, ti = self._tree.query(shapely.points(e, n), predicate="intersects")
+        if len(pi):
+            T, x, y = self._T[ti], e[pi], n[pi]
+            w1 = ((T[:, 1, 0] - x) * (T[:, 2, 1] - y) - (T[:, 2, 0] - x) * (T[:, 1, 1] - y)) / self._a2[ti]
+            w2 = ((T[:, 2, 0] - x) * (T[:, 0, 1] - y) - (T[:, 0, 0] - x) * (T[:, 2, 1] - y)) / self._a2[ti]
+            Zt = self._Z[ti]
+            z[pi] = w1 * Zt[:, 0] + w2 * Zt[:, 1] + (1.0 - w1 - w2) * Zt[:, 2]
+        return z
 
     def __call__(self, east, north):
-        z = self._i(np.asarray(east, float) - self.off[0], np.asarray(north, float) - self.off[1])
+        e = np.asarray(east, float) - self.off[0]
+        n = np.asarray(north, float) - self.off[1]
+        if self._i is None:
+            return self._fallback(e.ravel(), n.ravel()).reshape(e.shape)
+        z = self._i(e, n)
         return np.ma.filled(z.astype(float), np.nan)
 
 

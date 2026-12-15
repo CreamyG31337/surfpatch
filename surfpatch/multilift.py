@@ -31,7 +31,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon
 
 from rxlkit.roadxml import Corridor
-from rxlkit.landxml import read_surface
+from rxlkit.landxml import Surface, read_surface
 from rxlkit.stations import fmt_sta
 
 from . import compare, io, maputil, tinbuild
@@ -75,6 +75,18 @@ def _draw_design_section(ax, design, x, E, N):
                                            ec=d["color"], lw=1.4, ls="--", zorder=7))
                 ax.text(0.5 * (x0 + x1), d["top"], d["label"], fontsize=7, color=d["color"], ha="center",
                         va="bottom", zorder=8)
+
+
+def _load_surface(base_dir, spec):
+    """A LandXML path, or a list of them in priority order merged into one TIN (first wins where they overlap,
+    `tinbuild.composite_tin`): e.g. a lift bottom = yesterday's top, then the pad top, then the original ground."""
+    if isinstance(spec, (list, tuple)):
+        surfs = [read_surface(_resolve(base_dir, p)) for p in spec]
+        P, F = surfs[-1].points, surfs[-1].faces
+        for s in reversed(surfs[:-1]):
+            P, F = tinbuild.composite_tin((s.points, s.faces), (P, F))
+        return Surface("composite", P, F, " + ".join(Path(str(p)).stem for p in spec))
+    return read_surface(_resolve(base_dir, spec))
 
 
 def _resolve(base_dir, p):
@@ -145,7 +157,7 @@ def run(config, out_dir, name=None):
     stem = name or cfg.get("name") or "multilift_report"
     site = _site_defaults(cfg)
 
-    base_surf = read_surface(_resolve(base_dir, cfg["base"]))
+    base_surf = _load_surface(base_dir, cfg["base"])
     base_sampler = compare.Sampler(base_surf.points, base_surf.faces)
     base_fp = tinbuild.tin_footprint(base_surf.points, base_surf.faces)
 
@@ -174,9 +186,9 @@ def run(config, out_dir, name=None):
     cumul = 0.0
 
     for i, lc in enumerate(lifts_in):
-        top_surf = read_surface(_resolve(base_dir, lc["surface"]))
+        top_surf = _load_surface(base_dir, lc["surface"])
         top_fp = tinbuild.tin_footprint(top_surf.points, top_surf.faces)
-        bot_surf = read_surface(_resolve(base_dir, lc["bottom"])) if lc.get("bottom") else prev_surf
+        bot_surf = _load_surface(base_dir, lc["bottom"]) if lc.get("bottom") else prev_surf
         bot_fp = tinbuild.tin_footprint(bot_surf.points, bot_surf.faces) if lc.get("bottom") else prev_fp
 
         if lc.get("boundary"):
@@ -365,17 +377,28 @@ def run(config, out_dir, name=None):
         if design:
             ax.legend(loc="upper left", fontsize=8, framealpha=0.9)
 
+        # section labels go where each line enters the map frame (lines often run past the plan extent)
+        inset = 0.03 * max(e1 - e0, n1 - n0)
+        frame = shapely.box(e0 + inset, n0 + inset, e1 - inset, n1 - inset)
+
+        def label_line(E, N, text, color, start=True):
+            seen = LineString(np.column_stack([E, N])).intersection(frame)
+            parts = [g for g in getattr(seen, "geoms", [seen]) if g.geom_type == "LineString" and g.length > 0]
+            if not parts:
+                return
+            pt = parts[0].coords[0] if start else parts[-1].coords[-1]
+            ax.text(pt[0], pt[1], text, fontsize=8.5, fontweight="bold", color=color, ha="center", va="center",
+                    bbox=dict(boxstyle="round,pad=0.15", fc="white", ec=color, alpha=0.85), zorder=6)
+
         if aln is not None:
             for sc in sections:
                 _, sE, sN = _section_points(aln, float(sc["station"]), float(sc.get("half_width", 10.0)), n=2)
                 ax.plot(sE, sN, color="#003366", lw=1.5, ls="--", zorder=5)
-                ax.text(sE[0], sN[0], sc["label"], fontsize=8.5, fontweight="bold", color="#003366",
-                        bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="#003366", alpha=0.85), zorder=6)
+                label_line(sE, sN, sc["label"], "#003366")
             for lc in longs:
                 _, lE, lN = _long_points(aln, float(lc["s0"]), float(lc["s1"]), offset=float(lc.get("offset", 0.0)))
                 ax.plot(lE, lN, color="#7C2D12", lw=1.2, ls="-.", zorder=5)
-                ax.text(lE[-1], lN[-1], lc.get("label", "CL"), fontsize=8, fontweight="bold", color="#7C2D12",
-                        bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="#7C2D12", alpha=0.85), zorder=6)
+                label_line(lE, lN, lc.get("label", "CL"), "#7C2D12", start=False)
 
         ax.set_xlim(e0, e1); ax.set_ylim(n0, n1)
         ax.set_aspect("equal")
@@ -390,7 +413,11 @@ def run(config, out_dir, name=None):
             zb_s = base_sampler(E, N)
             bots = [None if s is None else np.asarray(s(E, N), float) for s in lift_bot_samplers]
             bands = tinbuild.stack_lifts(zb_s, [lift_z(i, E, N) for i in range(len(rows))], z_bottoms=bots)
-            ax_s.plot(x, zb_s, color="#222222", lw=1.4, label="Base", zorder=5)
+            # where a lift was placed below the base surface (a trench), the base line follows the material's bottom
+            z_line = np.asarray(zb_s, float).copy()
+            for lo, _ in bands:
+                z_line = np.where(np.isfinite(lo) & ~(lo >= z_line), lo, z_line)
+            ax_s.plot(x, z_line, color="#222222", lw=1.4, label="Base", zorder=5)
             for r, (lo, hi) in zip(rows, bands):
                 if not np.any(np.isfinite(lo)):
                     continue

@@ -215,3 +215,18 @@ def test_cli_cut_boundary(tmp_path):
     s = read_surface(tmp_path / "out.xml")
     assert s.name == "OG REV1" and len(s.points) == len(P) - 4
     assert quality_ok(quality(s.points, s.faces))
+
+
+def test_sampler_invalid_triangulation_falls_back():
+    """A TIN with an overlapping triangle (as composites can have) still samples: same plane z as the clean TIN."""
+    from surfpatch.compare import Sampler
+    # plane z = 100 + 0.1 e + 0.2 n on a 10 x 10 square; points (north, east, z)
+    ne = np.array([[0, 0], [0, 10], [10, 10], [10, 0], [5, 5]], float)
+    P = np.c_[ne, 100 + 0.1 * ne[:, 1] + 0.2 * ne[:, 0]]
+    good = np.array([[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]])
+    bad = np.vstack([good, [[0, 1, 2]]])            # overlaps two of the others
+    e, n = np.array([2.0, 7.5, 5.0, 20.0]), np.array([1.0, 3.0, 9.0, 20.0])
+    zg, zb = Sampler(P, good)(e, n), Sampler(P, bad)(e, n)
+    assert np.allclose(zg[:3], 100 + 0.1 * e[:3] + 0.2 * n[:3])
+    assert np.allclose(zb[:3], zg[:3]) and np.isnan(zb[3]) and np.isnan(zg[3])
+    assert Sampler(P, bad)(e.reshape(2, 2), n.reshape(2, 2)).shape == (2, 2)

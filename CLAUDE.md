@@ -106,7 +106,11 @@ See README.md.
   measured area (`boundary`, or bottom/top overlap); footprint total = union of those areas. `"count": false` =
   event (concrete pour) listed but out of totals, hatched. A lift's explicit `bottom` below the running top trims
   earlier lifts (`tinbuild.stack_lifts(z_bottoms=)`: trench dug, then poured). `design` boxes (exact section /
-  footprint intersection) and `longitudinal` as a list.
+  footprint intersection) and `longitudinal` as a list. `base` / `bottom` / `surface` may be a list of LandXML
+  paths in priority order, merged with `tinbuild.composite_tin` (use this, not the old job-folder `tinmerge`).
+  Checked 2026-12-15 against a real 11-lift job script: every lift's fill/cut/area equal to 0.0002 m3.
+- `compare.Sampler` falls back to an STRtree + barycentric lookup when matplotlib rejects the mesh
+  ("Triangulation is invalid": overlapping slivers in composites), so sampling never fails on a usable TIN.
 - `tests/test_drafting.py`: tie (straight cut and fill vs hand answers, benches, closed L-pad with limit), drape,
   inverse, cogo (skips without liftdraft).
 - `tests/test_surfpatch.py`, `tests/test_drone.py`, `tests/test_cfmap.py`, `tests/test_isopach.py`,
