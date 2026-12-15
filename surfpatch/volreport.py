@@ -501,7 +501,7 @@ def _draw_design(ax, design, s, corridor, zs):
 
 def _section_page(pdf, s, Pb, Fb, Pt, Ft, boundary, corridor, base_spec, resolve_report,
                   field=None, base_dir=None, design=None, base_label="trench bottom", half_width=4.5, label="A",
-                  figsize=(8.5, 11), mode="fill"):
+                  figsize=(8.5, 11), mode="fill", earlier_label="earlier placements", earlier_color="0.85"):
     import matplotlib.pyplot as plt
 
     words = MODES[mode]
@@ -527,7 +527,7 @@ def _section_page(pdf, s, Pb, Fb, Pt, Ft, boundary, corridor, base_spec, resolve
         zbase = base_profile(base_spec, s, offs, zb, corridor, resolve_report, field=field, base_dir=base_dir)
         under = np.isfinite(zbase) & np.isfinite(zb) & (zb > zbase + 0.005)
         if under.any():
-            ax.fill_between(offs, zbase, zb, where=under, color="0.85", lw=0, label="earlier placements")
+            ax.fill_between(offs, zbase, zb, where=under, color=earlier_color, lw=0, label=earlier_label)
         ax.plot(offs, zbase, "-", color="tab:blue", lw=1.6, label=base_label)
         zs.append(zbase)
     ax.plot(offs, zt, "k-", lw=1.2, label=words["top_line"])
@@ -796,7 +796,9 @@ def build_report(job, rep, corridor, out_dir, field=None, ortho_loader=None, sur
             _section_page(pdf, st, Pb, Fb, Pt, Ft, boundary, corridor, rep.get("base", "self"),
                           _resolve, field=field, base_dir=base_dir, design=job.get("design"),
                           base_label=base_label, half_width=half_w, label=chr(65 + i), figsize=figsize,
-                          mode=mode)
+                          mode=mode,
+                          earlier_label=rep.get("earlier_label", job.get("earlier_label", "earlier placements")),
+                          earlier_color=rep.get("earlier_color", job.get("earlier_color", "0.85")))
 
     site, site_dir = load_site(base_dir)
     logo_path = _resolve_path(job.get("logo"), base_dir)
