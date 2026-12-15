@@ -5,7 +5,17 @@ and renders:
   - Page 1: KPI summary strip + lift-by-lift volume schedule table
   - Page 2: Cumulative fill-depth plan view with section lines, north arrow, coord grid, and scale bar
   - Page 3+: Stacked multi-lift cross-sections (alternating fill bands via ``tinbuild.stack_lifts``)
-             and optional longitudinal profile
+             and optional longitudinal profiles
+
+Config keys beyond base / lifts / sections:
+  - lift ``"count": false``: an event drawn in date order (e.g. a concrete pour between gravel lifts, hatched)
+    whose volume is listed but left out of every total.
+  - lift ``"boundary"``: the measured area. Sections, the plan and the footprint total show each lift only
+    inside the area its volume was measured in (``"clip_to_boundary": false`` turns that off).
+  - ``"longitudinal"``: one dict or a list of them (label, offset, s0, s1), two profiles per page.
+  - ``"design"``: list of {"label", "bottom", "top", "dxf" or "polygon" [[e, n], ...], "color"}: design
+    elements (duct bank, mud slab, footing) outlined on the plan and drawn as boxes where a section crosses
+    them, so the reader sees what the volume relates to.
 """
 import csv
 import json
@@ -18,7 +28,7 @@ import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
 import numpy as np
 import shapely
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 from rxlkit.roadxml import Corridor
 from rxlkit.landxml import read_surface
@@ -31,6 +41,40 @@ _PALETTE = [
     "#4E79A7", "#F28E2B", "#59A14F", "#E15759", "#76B7B2",
     "#EDC948", "#B07AA1", "#FF9DA7", "#9C755F", "#BAB0AC",
 ]
+
+
+_EVENT_COLOR = "#9CA3AF"  # grey for events left out of the totals (concrete pours)
+
+
+def _load_design(cfg, base_dir):
+    """Design elements: [{"label", "bottom", "top", "color", "polys": [shapely Polygon]}]."""
+    out = []
+    for k, d in enumerate(cfg.get("design", []) or []):
+        if d.get("polygon"):
+            polys = [Polygon(np.asarray(d["polygon"], float))]
+        else:
+            polys = [Polygon(p) for p in io.read_polygons(_resolve(base_dir, d["dxf"]))]
+        polys = [p if p.is_valid else p.buffer(0) for p in polys]
+        out.append({"label": d.get("label", f"Design {k + 1}"), "bottom": float(d["bottom"]),
+                    "top": float(d["top"]), "color": d.get("color", "#1F2937"), "polys": polys})
+    return out
+
+
+def _draw_design_section(ax, design, x, E, N):
+    """Boxes where the section line (x along it, E/N plan points) is inside a design element."""
+    line = LineString(np.column_stack([E, N]))
+    cum = np.r_[0.0, np.cumsum(np.hypot(np.diff(E), np.diff(N)))]  # distance along the line -> x
+    for d in design:
+        for p in d["polys"]:
+            hit = line.intersection(p)
+            parts = [g for g in getattr(hit, "geoms", [hit]) if g.geom_type == "LineString" and g.length > 0]
+            for g in parts:
+                s = [line.project(Point(c)) for c in (g.coords[0], g.coords[-1])]
+                x0, x1 = sorted(np.interp(s, cum, x))
+                ax.add_patch(plt.Rectangle((x0, d["bottom"]), x1 - x0, d["top"] - d["bottom"], fill=False,
+                                           ec=d["color"], lw=1.4, ls="--", zorder=7))
+                ax.text(0.5 * (x0 + x1), d["top"], d["label"], fontsize=7, color=d["color"], ha="center",
+                        va="bottom", zorder=8)
 
 
 def _resolve(base_dir, p):
@@ -125,6 +169,8 @@ def run(config, out_dir, name=None):
     rows = []
     lift_samplers = []
     lift_fps = []
+    lift_polys = []
+    lift_bot_samplers = []
     cumul = 0.0
 
     for i, lc in enumerate(lifts_in):
@@ -146,7 +192,9 @@ def run(config, out_dir, name=None):
         iso = tin_isopach((bot_surf.points, bot_surf.faces), (top_surf.points, top_surf.faces), polygon=ring)
         fill = float(iso.fill)
         cut = float(iso.cut)
-        cumul += fill
+        counted = bool(lc.get("count", True))
+        if counted:
+            cumul += fill
         rows.append({
             "name": lc.get("name", f"Lift {i + 1}"),
             "date": lc.get("date", ""),
@@ -156,35 +204,57 @@ def run(config, out_dir, name=None):
             "area": float(iso.area_compared),
             "max_fill": float(iso.max_fill),
             "cumul_fill": cumul,
-            "color": lc.get("color") or _PALETTE[i % len(_PALETTE)],
+            "counted": counted,
+            "color": lc.get("color") or (_EVENT_COLOR if not counted else _PALETTE[i % len(_PALETTE)]),
         })
         lift_samplers.append(compare.Sampler(top_surf.points, top_surf.faces))
         lift_fps.append(top_fp)
+        lift_polys.append(poly)
+        lift_bot_samplers.append(compare.Sampler(bot_surf.points, bot_surf.faces) if lc.get("bottom") else None)
         prev_surf = top_surf
         prev_fp = top_fp
 
     # Build section list
     sections = list(cfg.get("sections", []))
-    long_cfg = cfg.get("longitudinal")
-    sec_pages = (len(sections) + 1) // 2 + (1 if long_cfg else 0)
+    longs = cfg.get("longitudinal") or []
+    if isinstance(longs, dict):
+        longs = [longs]
+    if aln is None:
+        sections, longs = [], []
+    sec_pages = (len(sections) + 1) // 2 + (len(longs) + 1) // 2
     total_pages = 2 + sec_pages
+    design = _load_design(cfg, base_dir)
+    clip = bool(cfg.get("clip_to_boundary", True))
+
+    def lift_z(i, E, N):
+        """Lift i's top elevations at E/N, NaN outside the area its volume was measured in."""
+        z = np.asarray(lift_samplers[i](E, N), float)
+        if clip:
+            z = np.where(shapely.contains_xy(lift_polys[i], E, N), z, np.nan)
+        return z
     title = cfg.get("title", "Multi-Lift Stacked Volume Report")
 
     # Write CSV schedule
     csv_path = out_dir / f"{stem}_schedule.csv"
     with csv_path.open("w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["Lift", "Date", "Fill_m3", "Cut_m3", "Net_m3", "Area_m2", "MaxFill_m", "CumulFill_m3"])
+        w.writerow(["Lift", "Date", "Fill_m3", "Cut_m3", "Net_m3", "Area_m2", "MaxFill_m", "CumulFill_m3",
+                    "InTotals"])
         for r in rows:
             w.writerow([r["name"], r["date"], f"{r['fill']:.2f}", f"{r['cut']:.2f}", f"{r['net']:.2f}",
-                        f"{r['area']:.1f}", f"{r['max_fill']:.3f}", f"{r['cumul_fill']:.2f}"])
+                        f"{r['area']:.1f}", f"{r['max_fill']:.3f}", f"{r['cumul_fill']:.2f}",
+                        "yes" if r["counted"] else "no"])
 
     pdf_path = out_dir / f"{stem}.pdf"
-    total_fill = sum(r["fill"] for r in rows)
-    total_cut = sum(r["cut"] for r in rows)
-    union_fp = shapely.ops.unary_union(lift_fps) if lift_fps else base_fp
+    counted = [r for r in rows if r["counted"]]
+    total_fill = sum(r["fill"] for r in counted)
+    total_cut = sum(r["cut"] for r in counted)
+    # footprint = union of the areas actually measured (not the whole top TINs), counted lifts only
+    meas = [p for p, r in zip(lift_polys, rows) if r["counted"] and not p.is_empty]
+    union_fp = shapely.ops.unary_union(meas) if meas else base_fp
     if excl_poly is not None:
         union_fp = union_fp.difference(excl_poly)
+    plan_fp = shapely.ops.unary_union([p for p in lift_polys if not p.is_empty] or [base_fp])
 
     with PdfPages(str(pdf_path)) as pdf:
         # ---- Page 1: Summary & Schedule ----
@@ -192,7 +262,7 @@ def run(config, out_dir, name=None):
         _header(fig, title, "Summary & Lift Schedule", 1, total_pages, site)
 
         kpis = [
-            ("LIFTS", f"{len(rows)}"),
+            ("LIFTS", f"{len(counted)}"),
             ("TOTAL FILL", f"{total_fill:,.1f} m³"),
             ("TOTAL CUT", f"{total_cut:,.1f} m³"),
             ("NET FILL", f"{total_fill - total_cut:,.1f} m³"),
@@ -211,13 +281,15 @@ def run(config, out_dir, name=None):
         ax_t.axis("off")
         cols = ["Lift", "Date", "Fill (m³)", "Cut (m³)", "Net (m³)", "Area (m²)", "Max Fill (m)", "Cumul. Fill (m³)"]
         tdata = [
-            [r["name"], r["date"], f"{r['fill']:,.1f}", f"{r['cut']:,.1f}", f"{r['net']:,.1f}",
-             f"{r['area']:,.1f}", f"{r['max_fill']:.2f}", f"{r['cumul_fill']:,.1f}"]
+            [r["name"] if r["counted"] else f"{r['name']} (not in totals)", r["date"], f"{r['fill']:,.1f}",
+             f"{r['cut']:,.1f}", f"{r['net']:,.1f}", f"{r['area']:,.1f}", f"{r['max_fill']:.2f}",
+             f"{r['cumul_fill']:,.1f}" if r["counted"] else "-"]
             for r in rows
         ]
         tdata.append([
             "TOTAL", "", f"{total_fill:,.1f}", f"{total_cut:,.1f}", f"{total_fill - total_cut:,.1f}",
-            f"{union_fp.area:,.1f}", f"{max(r['max_fill'] for r in rows):.2f}", f"{total_fill:,.1f}",
+            f"{union_fp.area:,.1f}", f"{max((r['max_fill'] for r in counted), default=0.0):.2f}",
+            f"{total_fill:,.1f}",
         ])
         tbl = ax_t.table(cellText=tdata, colLabels=cols, loc="upper center", cellLoc="right")
         tbl.auto_set_font_size(False)
@@ -231,6 +303,9 @@ def run(config, out_dir, name=None):
             elif row_i == len(tdata):
                 cell.set_facecolor("#E8EEF5")
                 cell.set_text_props(fontweight="bold")
+            elif not rows[row_i - 1]["counted"]:
+                cell.set_facecolor("#EEF0F2")
+                cell.set_text_props(color="#555555", fontstyle="italic")
             else:
                 cell.set_facecolor("#FFFFFF" if row_i % 2 else "#F9FAFB")
             if col_i in (0, 1) and row_i > 0:
@@ -243,7 +318,7 @@ def run(config, out_dir, name=None):
         _header(fig, title, "Cumulative Fill Thickness Plan", 2, total_pages, site)
         ax = fig.add_axes([0.06, 0.08, 0.84, 0.81])
 
-        emin, nmin, emax, nmax = union_fp.bounds
+        emin, nmin, emax, nmax = plan_fp.bounds
         pad = max(2.0, 0.12 * max(emax - emin, nmax - nmin))
         e0, e1, n0, n1 = emin - pad, emax + pad, nmin - pad, nmax + pad
 
@@ -260,8 +335,10 @@ def run(config, out_dir, name=None):
         EE, NN = np.meshgrid(gx, gy)
         zb = base_sampler(EE.ravel(), NN.ravel()).reshape(EE.shape)
         ztop = zb.copy()
-        for smp in lift_samplers:
-            zl = smp(EE.ravel(), NN.ravel()).reshape(EE.shape)
+        for i, r in enumerate(rows):
+            if not r["counted"]:
+                continue
+            zl = lift_z(i, EE.ravel(), NN.ravel()).reshape(EE.shape)
             m = np.isfinite(zl) & (~np.isfinite(ztop) | (zl > ztop))
             ztop = np.where(m, zl, ztop)
         dz = np.where(np.isfinite(zb) & np.isfinite(ztop) & (ztop > zb), ztop - zb, np.nan)
@@ -280,12 +357,25 @@ def run(config, out_dir, name=None):
             ex_xy = np.asarray(excl_poly.exterior.coords)
             ax.fill(ex_xy[:, 0], ex_xy[:, 1], facecolor="#D9D9D9", edgecolor="#333333", hatch="///", lw=1.2, zorder=4)
 
+        for d in design:
+            for k, p in enumerate(d["polys"]):
+                xy = np.asarray(p.exterior.coords)
+                ax.plot(xy[:, 0], xy[:, 1], color=d["color"], lw=1.3, ls="--", zorder=5,
+                        label=d["label"] if k == 0 else None)
+        if design:
+            ax.legend(loc="upper left", fontsize=8, framealpha=0.9)
+
         if aln is not None:
             for sc in sections:
                 _, sE, sN = _section_points(aln, float(sc["station"]), float(sc.get("half_width", 10.0)), n=2)
                 ax.plot(sE, sN, color="#003366", lw=1.5, ls="--", zorder=5)
                 ax.text(sE[0], sN[0], sc["label"], fontsize=8.5, fontweight="bold", color="#003366",
                         bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="#003366", alpha=0.85), zorder=6)
+            for lc in longs:
+                _, lE, lN = _long_points(aln, float(lc["s0"]), float(lc["s1"]), offset=float(lc.get("offset", 0.0)))
+                ax.plot(lE, lN, color="#7C2D12", lw=1.2, ls="-.", zorder=5)
+                ax.text(lE[-1], lN[-1], lc.get("label", "CL"), fontsize=8, fontweight="bold", color="#7C2D12",
+                        bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="#7C2D12", alpha=0.85), zorder=6)
 
         ax.set_xlim(e0, e1); ax.set_ylim(n0, n1)
         ax.set_aspect("equal")
@@ -295,56 +385,62 @@ def run(config, out_dir, name=None):
         pdf.savefig(fig)
         plt.close(fig)
 
-        # ---- Page 3+: Stacked Transverse Cross-Sections ----
-        pnum = 3
-        if aln is not None and sections:
-            for idx in range(0, len(sections), 2):
-                fig = plt.figure(figsize=(17, 11))
-                batch = sections[idx:idx + 2]
-                lbls = ", ".join(f"{s['label']} ({fmt_sta(float(s['station']))})" for s in batch)
-                _header(fig, title, f"Stacked Cross-Sections — {lbls}", pnum, total_pages, site)
-                for k, sc in enumerate(batch):
-                    ax_s = fig.add_axes([0.07, 0.52 - k * 0.43, 0.88, 0.35])
-                    offs, sE, sN = _section_points(aln, float(sc["station"]), float(sc.get("half_width", 10.0)))
-                    zb_s = base_sampler(sE, sN)
-                    zl_list = [smp(sE, sN) for smp in lift_samplers]
-                    bands = tinbuild.stack_lifts(zb_s, zl_list)
-                    ax_s.plot(offs, zb_s, color="#222222", lw=1.4, label="Base", zorder=5)
-                    for r, (lo, hi) in zip(rows, bands):
-                        if np.any(np.isfinite(lo)):
-                            ax_s.fill_between(offs, lo, hi, color=r["color"], alpha=0.72, label=r["name"], zorder=3)
-                            ax_s.plot(offs, hi, color=r["color"], lw=0.7, zorder=4)
-                    ax_s.set_title(f"Section {sc['label']}  —  Sta {fmt_sta(float(sc['station']))}", fontsize=10, fontweight="bold")
-                    ax_s.set_xlabel("Offset from CL (m)", fontsize=8.5)
-                    ax_s.set_ylabel("Elevation (m)", fontsize=8.5)
-                    ax_s.grid(True, alpha=0.3)
-                    if k == 0:
-                        ax_s.legend(loc="upper right", fontsize=7.5, ncol=min(5, len(rows) + 1), framealpha=0.9)
-                pdf.savefig(fig)
-                plt.close(fig)
-                pnum += 1
-
-        # ---- Optional Longitudinal Profile ----
-        if aln is not None and long_cfg:
-            fig = plt.figure(figsize=(17, 11))
-            off_l = float(long_cfg.get("offset", 0.0))
-            _header(fig, title, f"Longitudinal Profile {long_cfg.get('label', 'CL')} (offset {off_l:+.2f} m)",
-                    pnum, total_pages, site)
-            ax_l = fig.add_axes([0.07, 0.12, 0.88, 0.74])
-            stas, lE, lN = _long_points(aln, float(long_cfg["s0"]), float(long_cfg["s1"]), offset=off_l)
-            zb_l = base_sampler(lE, lN)
-            bands = tinbuild.stack_lifts(zb_l, [smp(lE, lN) for smp in lift_samplers])
-            ax_l.plot(stas, zb_l, color="#222222", lw=1.5, label="Base", zorder=5)
+        # ---- Page 3+: stacked sections (transverse, then longitudinal), two per page ----
+        def draw_stack(ax_s, x, E, N, legend):
+            zb_s = base_sampler(E, N)
+            bots = [None if s is None else np.asarray(s(E, N), float) for s in lift_bot_samplers]
+            bands = tinbuild.stack_lifts(zb_s, [lift_z(i, E, N) for i in range(len(rows))], z_bottoms=bots)
+            ax_s.plot(x, zb_s, color="#222222", lw=1.4, label="Base", zorder=5)
             for r, (lo, hi) in zip(rows, bands):
-                if np.any(np.isfinite(lo)):
-                    ax_l.fill_between(stas, lo, hi, color=r["color"], alpha=0.72, label=r["name"], zorder=3)
-                    ax_l.plot(stas, hi, color=r["color"], lw=0.8, zorder=4)
-            ax_l.set_xlabel("Station (m)", fontsize=9)
-            ax_l.set_ylabel("Elevation (m)", fontsize=9)
-            ax_l.grid(True, alpha=0.3)
-            ax_l.legend(loc="upper right", fontsize=8, ncol=min(5, len(rows) + 1), framealpha=0.9)
+                if not np.any(np.isfinite(lo)):
+                    continue
+                lbl = r["name"] if r["counted"] else f"{r['name']} (not in totals)"
+                if r["counted"]:
+                    ax_s.fill_between(x, lo, hi, color=r["color"], alpha=0.72, label=lbl, zorder=3)
+                else:
+                    ax_s.fill_between(x, lo, hi, facecolor=r["color"], edgecolor="#4B5563", hatch="xx",
+                                      lw=0, alpha=0.85, label=lbl, zorder=3)
+                ax_s.plot(x, hi, color=r["color"], lw=0.7, zorder=4)
+            _draw_design_section(ax_s, design, x, E, N)
+            ax_s.grid(True, alpha=0.3)
+            if legend:
+                ax_s.legend(loc="upper right", fontsize=7.5, ncol=min(5, len(rows) + 1), framealpha=0.9)
+
+        pnum = 3
+        for idx in range(0, len(sections), 2):
+            fig = plt.figure(figsize=(17, 11))
+            batch = sections[idx:idx + 2]
+            lbls = ", ".join(f"{s['label']} ({fmt_sta(float(s['station']))})" for s in batch)
+            _header(fig, title, f"Stacked Cross-Sections — {lbls}", pnum, total_pages, site)
+            for k, sc in enumerate(batch):
+                ax_s = fig.add_axes([0.07, 0.52 - k * 0.43, 0.88, 0.35])
+                offs, sE, sN = _section_points(aln, float(sc["station"]), float(sc.get("half_width", 10.0)))
+                draw_stack(ax_s, offs, sE, sN, legend=(k == 0))
+                ax_s.set_title(f"Section {sc['label']}  —  Sta {fmt_sta(float(sc['station']))}", fontsize=10,
+                               fontweight="bold")
+                ax_s.set_xlabel("Offset from CL (m)", fontsize=8.5)
+                ax_s.set_ylabel("Elevation (m)", fontsize=8.5)
             pdf.savefig(fig)
             plt.close(fig)
+            pnum += 1
+
+        for idx in range(0, len(longs), 2):
+            fig = plt.figure(figsize=(17, 11))
+            batch = longs[idx:idx + 2]
+            lbls = ", ".join(f"{lc.get('label', 'CL')} ({float(lc.get('offset', 0.0)):+.2f} m)" for lc in batch)
+            _header(fig, title, f"Longitudinal Profiles — {lbls}", pnum, total_pages, site)
+            for k, lc in enumerate(batch):
+                off_l = float(lc.get("offset", 0.0))
+                ax_l = fig.add_axes([0.07, 0.52 - k * 0.43, 0.88, 0.35])
+                stas, lE, lN = _long_points(aln, float(lc["s0"]), float(lc["s1"]), offset=off_l)
+                draw_stack(ax_l, stas, lE, lN, legend=(k == 0))
+                ax_l.set_title(f"Profile {lc.get('label', 'CL')}  —  offset {off_l:+.2f} m", fontsize=10,
+                               fontweight="bold")
+                ax_l.set_xlabel("Station (m)", fontsize=8.5)
+                ax_l.set_ylabel("Elevation (m)", fontsize=8.5)
+            pdf.savefig(fig)
+            plt.close(fig)
+            pnum += 1
 
     return {
         "pdf": str(pdf_path),
@@ -352,6 +448,7 @@ def run(config, out_dir, name=None):
         "total_fill": total_fill,
         "total_cut": total_cut,
         "net": total_fill - total_cut,
+        "footprint_area": float(union_fp.area),
         "lifts": rows,
         "pages": total_pages,
     }

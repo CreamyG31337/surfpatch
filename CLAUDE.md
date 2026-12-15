@@ -101,6 +101,12 @@ See README.md.
   1000 m; elevations tracked per node and interpolated by chainage). Commands in the module docstring. Outputs DXF
   (LINE / LWPOLYLINE with bulges / 3D POLYLINE when z varies on a curve), LandXML with analytical segments, key-point
   CSV, log, PDF with `labels.place_labels`. `CogoError` names the script line. CLI `cogo`.
+- `surfpatch/multilift.py` (2026-12-12; 2026-12-15 events, design, long list): config-driven stacked multi-lift
+  report (summary + schedule CSV, cumulative plan, sections). Each lift is drawn and counted only inside its
+  measured area (`boundary`, or bottom/top overlap); footprint total = union of those areas. `"count": false` =
+  event (concrete pour) listed but out of totals, hatched. A lift's explicit `bottom` below the running top trims
+  earlier lifts (`tinbuild.stack_lifts(z_bottoms=)`: trench dug, then poured). `design` boxes (exact section /
+  footprint intersection) and `longitudinal` as a list.
 - `tests/test_drafting.py`: tie (straight cut and fill vs hand answers, benches, closed L-pad with limit), drape,
   inverse, cogo (skips without liftdraft).
 - `tests/test_surfpatch.py`, `tests/test_drone.py`, `tests/test_cfmap.py`, `tests/test_isopach.py`,

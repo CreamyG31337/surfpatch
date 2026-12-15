@@ -335,17 +335,28 @@ def composite_tin(inner, outer, gap=0.005, inner_clip=None):
     return clean_tin(P, F[shapely.contains_xy(keep_area, c[:, 0], c[:, 1])])
 
 
-def stack_lifts(z_base, z_lifts, min_thickness=0.0):
+def stack_lifts(z_base, z_lifts, min_thickness=0.0, z_bottoms=None):
     """Stack sequential lift elevation profiles over `z_base` into non-overlapping `(z_low, z_high)` bands.
 
     `z_base`: 1D array of base elevations (NaN where outside base).
     `z_lifts`: sequence of 1D arrays (same length, NaN where that lift does not cover).
+    `z_bottoms`: optional sequence (one per lift, None = sits on the running top) of the surface each lift was
+    placed on. Where that bottom is below the running top (a trench dug before the pour), every earlier band is
+    cut down to it first, so material placed in an excavation shows instead of hiding under the earlier lifts.
     Returns a list of `(z_low, z_high)` arrays (NaN where the lift has no positive fill above the running top).
     """
     top = np.asarray(z_base, float).copy()
     bands = []
-    for zl in z_lifts:
+    for k, zl in enumerate(z_lifts):
         z = np.asarray(zl, float)
+        zb = None if z_bottoms is None or z_bottoms[k] is None else np.asarray(z_bottoms[k], float)
+        if zb is not None:
+            dug = np.isfinite(z) & np.isfinite(zb) & np.isfinite(top) & (zb < top - 1e-9)
+            for j, (lo, hi) in enumerate(bands):
+                hi2 = np.where(dug, np.minimum(hi, zb), hi)
+                gone = dug & ~(hi2 > lo)
+                bands[j] = (np.where(gone, np.nan, lo), np.where(gone, np.nan, hi2))
+            top = np.where(dug, zb, top)
         valid = np.isfinite(top) & np.isfinite(z) & (z > top + min_thickness)
         lo = np.where(valid, top, np.nan)
         hi = np.where(valid, z, np.nan)
