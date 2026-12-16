@@ -14,6 +14,7 @@
     siteprep.run_siteprep                                   CAD site-prep: explode, relayer, clip, elevate, drape & QA
     fieldqa.run_fieldqa                                     TS setup/backsight/MTA, duplicate & .fxl feature-code QA
     audit_tbc.run_audit_tbc                                 auto-detect & audit 10 TBC HTML/PDF report types
+    conformance.run_conformance                             general point & 3D string as-built conformance report
     pdfmarkup.fit_affine / overlay_boundaries               georeferenced Bluebeam/Acrobat layered PDF markups
     lazcheck.check_laz_bias                                 streaming LAZ vs control vertical bias & tilt check
     stocheck.run                                            station / offset / dEl check of shots vs an .rxl design

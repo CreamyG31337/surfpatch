@@ -983,6 +983,40 @@ def cmd_audit_tbc(a):
         sys.exit(2)
 
 
+def cmd_conformance(a):
+    from . import conformance
+    _utf8()
+    res, paths = conformance.run_conformance(
+        a.asbuilt,
+        a.design,
+        out_dir=a.out,
+        mode=a.mode,
+        match_mode=a.match,
+        search_h=a.search_h,
+        search_v=a.search_v,
+        tol_h=a.tol_h,
+        tol_left=a.tol_left,
+        tol_right=a.tol_right,
+        tol_v=a.tol_v,
+        tol_up=a.tol_up,
+        tol_down=a.tol_down,
+        v_offset=a.v_offset,
+        alignment_path=a.alignment,
+        design_layers=a.design_layers,
+        name=a.name,
+        title=a.title,
+    )
+    print(
+        f"conformance ({res['mode']}): {res['matched']}/{res['count']} matched | "
+        f"PASS {res['pass_count']} | FAIL {res['fail_count']} ({res['pct_pass']:.1f}%) | "
+        f"Max H {res['max_h_mm']:.1f} mm, Max |dZ| {res['max_abs_z_mm']:.1f} mm -> {res['status']}"
+    )
+    for k in ("pdf", "xlsx", "dxf", "json"):
+        print(f"wrote {paths[k]}")
+    if res["status"] != "PASS" and not a.no_fail_exit:
+        sys.exit(2)
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -1567,6 +1601,28 @@ def main(argv=None):
     sp.add_argument("--min-ratio", type=float, default=3.0, help="baseline minimum ratio threshold (default 3.0)")
     sp.add_argument("--cal-tol-mm", type=float, default=20.0, help="site calibration max residual tolerance, mm (default 20)")
     sp.add_argument("--no-fail-exit", action="store_true", help="exit 0 even when FAIL findings exist")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("conformance", help="general point & 3D string as-built conformance report -> 11x17 PDF, XLSX, DXF callouts, JSON")
+    sp.set_defaults(fn=cmd_conformance)
+    sp.add_argument("asbuilt", help="as-built shots CSV or DXF/LandXML points/strings")
+    sp.add_argument("design", help="design points CSV/DXF or 3D design strings DXF/LandXML")
+    sp.add_argument("--mode", choices=["auto", "points", "string"], default="auto", help="comparison mode (default auto)")
+    sp.add_argument("--match", choices=["proximity", "id-exact", "id-closest"], default="proximity", help="point match mode (default proximity)")
+    sp.add_argument("--search-h", type=float, default=1.0, help="horizontal search radius, m (default 1.0)")
+    sp.add_argument("--search-v", type=float, help="optional vertical search radius for point proximity matching, m")
+    sp.add_argument("--tol-h", type=float, default=0.015, help="symmetric horizontal tolerance, m (default 0.015)")
+    sp.add_argument("--tol-left", type=float, help="string left lateral tolerance, m (overrides --tol-h on left)")
+    sp.add_argument("--tol-right", type=float, help="string right lateral tolerance, m (overrides --tol-h on right)")
+    sp.add_argument("--tol-v", type=float, default=0.010, help="symmetric vertical tolerance, m (default 0.010)")
+    sp.add_argument("--tol-up", type=float, help="asymmetric upper (+dZ) tolerance, m (e.g. 0.013)")
+    sp.add_argument("--tol-down", type=float, help="asymmetric lower (-dZ) tolerance, m (e.g. 0.006)")
+    sp.add_argument("--v-offset", type=float, default=0.0, help="vertical offset added to design string, m")
+    sp.add_argument("--alignment", help="optional .rxl/LandXML/DXF alignment for Station/Offset in points mode")
+    sp.add_argument("--design-layers", nargs="+", help="optional DXF/LandXML layer filter for design")
+    sp.add_argument("--no-fail-exit", action="store_true", help="exit 0 even when out-of-tolerance points exist")
     sp.add_argument("--title")
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--name", help="output file stem")
