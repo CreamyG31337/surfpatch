@@ -886,6 +886,54 @@ def cmd_trench(a):
         sys.exit(2)
 
 
+def cmd_siteprep(a):
+    from . import siteprep
+    _utf8()
+    cfg = {}
+    if a.config:
+        with open(a.config, "r", encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    layer_map = cfg.get("layer_map") or {}
+    for pair in a.map_layer or []:
+        if "=" not in pair:
+            sys.exit(f"--map-layer expects REGEX=TARGET, got {pair!r}")
+        pat, tgt = pair.split("=", 1)
+        layer_map[pat] = tgt
+    sm, paths = siteprep.run_siteprep(
+        a.input or cfg["input"],
+        out_dir=a.out,
+        boundary_path=a.boundary or cfg.get("boundary"),
+        drop_layers=a.drop_layers or cfg.get("drop_layers"),
+        keep_layers=a.keep_layers or cfg.get("keep_layers"),
+        layer_map=layer_map or None,
+        dedupe_tol=a.dedupe_tol if a.dedupe_tol is not None else cfg.get("dedupe_tol", 0.005),
+        elevate_contours=bool(a.elevate_contours or cfg.get("elevate_contours", False)),
+        contour_layers=a.contour_layers or cfg.get("contour_layers"),
+        label_tol=a.label_tol if a.label_tol is not None else cfg.get("label_tol", 2.0),
+        spot_points=bool(a.spot_points or cfg.get("spot_points", False)),
+        spot_layers=a.spot_layers or cfg.get("spot_layers"),
+        drape_ground=a.drape_ground or cfg.get("drape_ground"),
+        drape_offset=a.drape_offset if a.drape_offset is not None else cfg.get("drape_offset", 0.0),
+        drape_surface_name=a.drape_surface_name or cfg.get("drape_surface_name"),
+        join_tol=a.join_tol if a.join_tol is not None else cfg.get("join_tol"),
+        weed_xy=a.weed_xy if a.weed_xy is not None else cfg.get("weed_xy"),
+        weed_z=a.weed_z if a.weed_z is not None else cfg.get("weed_z"),
+        do_break_crossings=bool(a.break_crossings or cfg.get("break_crossings", False)),
+        spike_dz=a.spike_dz if a.spike_dz is not None else cfg.get("spike_dz", 5.0),
+        name=a.name or cfg.get("name"),
+        title=a.title or cfg.get("title"),
+    )
+    st, qa = sm["stats"], sm["qa"]
+    print(
+        f"siteprep: lines {st['lines_in']}->{st['lines_out']}, pts {st['points_in']}->{st['points_out']}, "
+        f"blocks {st['blocks_exploded']}, dups -{st['duplicates_removed']}, elevated {st['contours_elevated']} | "
+        f"QA flags Z=0:{qa['z_zero_count']} spikes:{qa['spike_count']} crossings:{qa['crossing_z_conflict_count']}"
+    )
+    for k in ("dxf", "spots_csv", "pdf", "json"):
+        if paths.get(k):
+            print(f"wrote {paths[k]}")
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -1418,6 +1466,32 @@ def main(argv=None):
     sp.add_argument("--layers", nargs="+", help="optional DXF/LandXML layer filter for pipes")
     sp.add_argument("--surface-name", help="surface name if ground file holds several")
     sp.add_argument("--no-fail-exit", action="store_true", help="exit 0 even when cover/grade checks fail")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("siteprep", help="CAD site-prep & controller DXF cleaner: explode, relayer, clip, elevate contours/spots, drape & QA")
+    sp.set_defaults(fn=cmd_siteprep)
+    sp.add_argument("input", nargs="?", help="input DXF (or DWG if AutoCAD Core Console is installed)")
+    sp.add_argument("--config", help="optional JSON config (layer_map, drop_layers, boundary, etc.)")
+    sp.add_argument("--boundary", help="optional closed boundary DXF to clip lines and points")
+    sp.add_argument("--drop-layers", nargs="+", help="regex patterns of layers to exclude")
+    sp.add_argument("--keep-layers", nargs="+", help="regex patterns of layers to keep")
+    sp.add_argument("--map-layer", action="append", metavar="REGEX=TARGET", help="regex layer rename rule (repeatable)")
+    sp.add_argument("--dedupe-tol", type=float, help="tolerance for removing duplicate lines, m (default 0.005; 0 disables)")
+    sp.add_argument("--elevate-contours", action="store_true", help="assign Z to 0-Z contours from nearby CAD text labels")
+    sp.add_argument("--contour-layers", nargs="+", help="regex patterns of layers eligible for --elevate-contours")
+    sp.add_argument("--label-tol", type=float, help="max distance from text label to contour, m (default 2.0)")
+    sp.add_argument("--spot-points", action="store_true", help="convert numeric CAD text labels into 3D POINTs + spots CSV")
+    sp.add_argument("--spot-layers", nargs="+", help="regex patterns of text layers for --spot-points")
+    sp.add_argument("--drape-ground", help="optional LandXML TIN / DXF mesh to drape lines onto")
+    sp.add_argument("--drape-offset", type=float, help="vertical offset added when draping, m (e.g. -1.2 for cover)")
+    sp.add_argument("--drape-surface-name", help="surface name if --drape-ground holds several")
+    sp.add_argument("--join-tol", type=float, help="optional Smart Join endpoint snap tolerance, m")
+    sp.add_argument("--weed-xy", type=float, help="optional horizontal polyline weeding tolerance, m")
+    sp.add_argument("--weed-z", type=float, help="optional vertical grade-break tolerance for weeding, m")
+    sp.add_argument("--break-crossings", action="store_true", help="split crossing breaklines at 2D intersections")
+    sp.add_argument("--spike-dz", type=float, help="vertical jump threshold to flag elevation spikes, m (default 5.0)")
     sp.add_argument("--title")
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--name", help="output file stem")
