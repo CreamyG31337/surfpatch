@@ -934,6 +934,33 @@ def cmd_siteprep(a):
             print(f"wrote {paths[k]}")
 
 
+def cmd_fieldqa(a):
+    from . import fieldqa
+    _utf8()
+    sm, paths = fieldqa.run_fieldqa(
+        a.inputs,
+        out_dir=a.out,
+        control_path=a.control,
+        fxl_path=a.fxl,
+        bs_tol_mm=a.bs_tol_mm,
+        mta_tol_mm=a.mta_tol_mm,
+        dup_tol=a.dup_tol,
+        build_dxf=a.build_dxf,
+        name=a.name,
+        title=a.title,
+    )
+    print(
+        f"fieldqa ({sm['n_shots']} shots): BS fails {sm['bs_fails']}, MTA fails {sm['mta_fails']}, "
+        f"HT flags {sm['target_height_flags']}, dup IDs {sm['dup_id_count']}, "
+        f"unknown codes {sm['unknown_code_count']} -> {sm['status']}"
+    )
+    for k in ("pdf", "xlsx", "dxf", "json"):
+        if paths.get(k):
+            print(f"wrote {paths[k]}")
+    if sm["status"] != "PASS" and not a.no_fail_exit:
+        sys.exit(2)
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -1492,6 +1519,20 @@ def main(argv=None):
     sp.add_argument("--weed-z", type=float, help="optional vertical grade-break tolerance for weeding, m")
     sp.add_argument("--break-crossings", action="store_true", help="split crossing breaklines at 2D intersections")
     sp.add_argument("--spike-dz", type=float, help="vertical jump threshold to flag elevation spikes, m (default 5.0)")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("fieldqa", help="TS setup/backsight/MTA residual, duplicate-point & .fxl feature-code QA -> 11x17 PDF, XLSX, JSON, optional DXF")
+    sp.set_defaults(fn=cmd_fieldqa)
+    sp.add_argument("inputs", nargs="+", help="1+ Trimble .jxl or survey CSV files")
+    sp.add_argument("--control", help="optional control point CSV (P,N,E,Z[,D])")
+    sp.add_argument("--fxl", help="optional Trimble .fxl feature library (or code,name,type,layer CSV)")
+    sp.add_argument("--bs-tol-mm", type=float, default=5.0, help="backsight residual tolerance, mm (default 5.0)")
+    sp.add_argument("--mta-tol-mm", type=float, default=5.0, help="mean-angle repeat spread tolerance, mm (default 5.0)")
+    sp.add_argument("--dup-tol", type=float, default=0.02, help="2D near-duplicate search radius, m (default 0.02)")
+    sp.add_argument("--build-dxf", action="store_true", help="also generate layered 3D linework DXF from coded shots")
+    sp.add_argument("--no-fail-exit", action="store_true", help="exit 0 even when QA flags are found")
     sp.add_argument("--title")
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--name", help="output file stem")
