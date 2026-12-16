@@ -846,6 +846,46 @@ def cmd_icp(a):
             print(f"wrote {res[k]}")
 
 
+def cmd_trench(a):
+    from . import trench
+    _utf8()
+    cfg = {}
+    if a.config:
+        with open(a.config, "r", encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    dzones = [float(x) for x in a.depth_zones.split(",")] if a.depth_zones else cfg.get("depth_zones", trench.DEFAULT_DEPTH_ZONES)
+    sm, paths = trench.run_trench(
+        a.pipes or cfg["pipes"],
+        a.ground or cfg["ground"],
+        out_dir=a.out,
+        od=a.od if a.od is not None else cfg.get("od", 0.15),
+        elevation_ref=a.elevation_ref or cfg.get("elevation_ref", "center"),
+        min_cover=a.min_cover if a.min_cover is not None else cfg.get("min_cover", 0.75),
+        max_cover=a.max_cover if a.max_cover is not None else cfg.get("max_cover"),
+        min_grade_pct=a.min_grade if a.min_grade is not None else cfg.get("min_grade_pct"),
+        flow_direction=a.flow or cfg.get("flow_direction", "either"),
+        bottom_width=a.width if a.width is not None else cfg.get("bottom_width", 1.0),
+        bedding=a.bedding if a.bedding is not None else cfg.get("bedding", 0.15),
+        side_slope=a.side_slope if a.side_slope is not None else cfg.get("side_slope", 0.0),
+        depth_zones=dzones,
+        backfill_layers=cfg.get("backfill_layers"),
+        step=a.step if a.step is not None else cfg.get("step", 0.5),
+        layers=a.layers or cfg.get("layers"),
+        surface_name=a.surface_name or cfg.get("surface_name"),
+        name=a.name or cfg.get("name"),
+        title=a.title or cfg.get("title"),
+    )
+    print(
+        f"trench ({sm['n_pipes']} pipes, {sm['total_length_m']:.1f} m): "
+        f"excavation {sm['total_excavation_m3']:.1f} m3, net backfill {sm['total_net_backfill_m3']:.1f} m3 | "
+        f"cover fails {sm['total_cover_fails']}, grade fails {sm['total_grade_fails']} -> {sm['status']}"
+    )
+    for k in ("pdf", "xlsx", "xml", "dxf", "json"):
+        print(f"wrote {paths[k]}")
+    if sm["status"] != "PASS" and not a.no_fail_exit:
+        sys.exit(2)
+
+
 def fmt(s):
     from .cfmap import fmt_sta
     return fmt_sta(s)
@@ -1355,6 +1395,29 @@ def main(argv=None):
     sp.add_argument("--voxel", type=float, default=0.05, help="thinning voxel size for dense clouds, m (default 0.05)")
     sp.add_argument("--max-dist", type=float, default=0.50, help="max correspondence search distance, m (default 0.50)")
     sp.add_argument("--apply", action="store_true", help="also write the registered moving cloud")
+    sp.add_argument("--title")
+    sp.add_argument("--out", required=True, help="output folder")
+    sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("trench", help="utility cover-depth QA, hydraulic grade check & trench takeoff -> 11x17 PDF, XLSX, TIN XML, DXF, JSON")
+    sp.set_defaults(fn=cmd_trench)
+    sp.add_argument("pipes", nargs="?", help="3D pipe/duct linework DXF or LandXML (<PlanFeatures>)")
+    sp.add_argument("ground", nargs="?", help="OG or FG surface LandXML TIN or DXF mesh")
+    sp.add_argument("--config", help="optional JSON config (pipes, ground, template, backfill_layers, etc.)")
+    sp.add_argument("--od", type=float, help="pipe outer diameter, m (default 0.15)")
+    sp.add_argument("--elevation-ref", choices=["center", "crown", "invert"], help="what input polyline Z represents (default center)")
+    sp.add_argument("--min-cover", type=float, help="minimum required cover above pipe crown, m (default 0.75)")
+    sp.add_argument("--max-cover", type=float, help="optional maximum allowed cover above pipe crown, m")
+    sp.add_argument("--min-grade", type=float, help="optional minimum hydraulic grade, %% (e.g. 0.1)")
+    sp.add_argument("--flow", choices=["either", "down", "up"], help="required slope direction when --min-grade is set (default either)")
+    sp.add_argument("--width", type=float, help="trench bottom width, m (default 1.0)")
+    sp.add_argument("--bedding", type=float, help="bedding depth below pipe invert, m (default 0.15)")
+    sp.add_argument("--side-slope", help="trench side slope H:V (e.g. 0, 0.5:1, 1:1; default 0 = vertical)")
+    sp.add_argument("--depth-zones", help="comma-separated depth bracket breaks, m (default 1.5,3.0)")
+    sp.add_argument("--step", type=float, help="station sampling interval along pipe CL, m (default 0.5)")
+    sp.add_argument("--layers", nargs="+", help="optional DXF/LandXML layer filter for pipes")
+    sp.add_argument("--surface-name", help="surface name if ground file holds several")
+    sp.add_argument("--no-fail-exit", action="store_true", help="exit 0 even when cover/grade checks fail")
     sp.add_argument("--title")
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--name", help="output file stem")
