@@ -10,6 +10,7 @@
     multilift.run                                           11x17 multi-lift stacked volume report PDF + CSV
     maputil.north_arrow / coord_grid / scale_bar            plan-view survey map furniture
     pipes.sweep_pipe / pipes_to_dxf / pipes_to_landxml      3D pipe/conduit meshes, rails, clearance checks
+    trench.check_pipe_cover_grade / compute_trench_takeoff  utility cover/grade QA & depth-zone trench takeoff
     pdfmarkup.fit_affine / overlay_boundaries               georeferenced Bluebeam/Acrobat layered PDF markups
     lazcheck.check_laz_bias                                 streaming LAZ vs control vertical bias & tilt check
     stocheck.run                                            station / offset / dEl check of shots vs an .rxl design
