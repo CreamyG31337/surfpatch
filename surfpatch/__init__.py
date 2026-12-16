@@ -12,6 +12,7 @@
     pipes.sweep_pipe / pipes_to_dxf / pipes_to_landxml      3D pipe/conduit meshes, rails, clearance checks
     trench.check_pipe_cover_grade / compute_trench_takeoff  utility cover/grade QA & depth-zone trench takeoff
     siteprep.run_siteprep                                   CAD site-prep: explode, relayer, clip, elevate, drape & QA
+    fieldqa.run_fieldqa                                     TS setup/backsight/MTA, duplicate & .fxl feature-code QA
     pdfmarkup.fit_affine / overlay_boundaries               georeferenced Bluebeam/Acrobat layered PDF markups
     lazcheck.check_laz_bias                                 streaming LAZ vs control vertical bias & tilt check
     stocheck.run                                            station / offset / dEl check of shots vs an .rxl design
