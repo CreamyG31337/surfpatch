@@ -390,7 +390,9 @@ def plan_grid(Pb, Fb, Pt, Ft, boundary, cells=800, min_step=0.02):
 
 def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date=None,
                s_sec=None, plan_step=5.0, half_width=4.5, figsize=(8.5, 11), mode="fill", footprint=None,
-               footprint_label="design footprint", footprint_color="cyan"):
+               footprint_label="design footprint", footprint_color="cyan", shots=True):
+    """shots=False leaves out the measured surface's vertices and triangles (e.g. a top built from design, not
+    survey, where its vertices would read as shots)."""
     import matplotlib.pyplot as plt
     import matplotlib.tri as mtri
     words = MODES[mode]
@@ -417,12 +419,13 @@ def _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader, ortho_date
                    cmap=words["cmap"], alpha=0.75, vmin=0, interpolation="nearest", zorder=2)
     tc.set_clip_path(clip)
     Pm, Fm = (Pb, Fb) if mode == "cut" else (Pt, Ft)
-    for ln in ax.triplot(mtri.Triangulation(Pm[:, 1] - ce, Pm[:, 0] - cn, Fm), lw=0.3, color="k", alpha=0.4,
-                         zorder=3):
-        ln.set_clip_path(clip)
+    if shots:
+        for ln in ax.triplot(mtri.Triangulation(Pm[:, 1] - ce, Pm[:, 0] - cn, Fm), lw=0.3, color="k", alpha=0.4,
+                             zorder=3):
+            ln.set_clip_path(clip)
     ax.plot(np.r_[boundary[:, 0], boundary[0, 0]] - ce, np.r_[boundary[:, 1], boundary[0, 1]] - cn, "r-", lw=1)
-    shots = Pb if mode == "cut" else Pt                  # the surface this report's survey measured
-    ax.plot(shots[:, 1] - ce, shots[:, 0] - cn, "o", ms=3.2, mfc="white", mec="black", mew=0.65, zorder=6)
+    if shots:
+        ax.plot(Pm[:, 1] - ce, Pm[:, 0] - cn, "o", ms=3.2, mfc="white", mec="black", mew=0.65, zorder=6)
     if footprint is not None:
         for k, p in enumerate(getattr(footprint, "geoms", [footprint])):
             x, y = p.exterior.xy
@@ -789,7 +792,8 @@ def build_report(job, rep, corridor, out_dir, field=None, ortho_loader=None, sur
                 raise ValueError(f"{name}: section_station needs 1-26 stations")
         _plan_page(pdf, Pb, Fb, Pt, Ft, boundary, corridor, ortho_loader,
                    ortho_date=ortho_date, s_sec=secs, plan_step=plan_step, half_width=half_w, figsize=figsize,
-                   mode=mode, footprint=footprint, footprint_label=fp_label, footprint_color=fp_color)
+                   mode=mode, footprint=footprint, footprint_label=fp_label, footprint_color=fp_color,
+                   shots=rep.get("plan_shots", job.get("plan_shots", True)))
 
         # Page 3+: cross-sections A-A, B-B, ...
         for i, st in enumerate(secs):
