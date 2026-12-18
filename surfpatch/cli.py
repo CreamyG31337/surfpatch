@@ -716,27 +716,6 @@ def cmd_hachures(a):
         print(f"wrote {res[k]}")
 
 
-def cmd_jxl2csv(a):
-    from . import io as spio
-    from .linework import write_pnezd
-    _utf8()
-    pts = spio.read_jxl(a.jxl)
-    out = a.out or (os.path.splitext(a.jxl)[0] + ".csv")
-    write_pnezd(out, [(p["id"], p["n"], p["e"], p["z"], p.get("code", "")) for p in pts])
-    print(f"exported {len(pts)} points -> {out}")
-
-
-def cmd_job_inspect(a):
-    from . import io as spio
-    from .linework import write_pnezd
-    _utf8()
-    pts = spio.decode_job_rtk(a.job, crs=a.crs, shift=(a.shift_n, a.shift_e, a.shift_z))
-    print(f"decoded {len(pts)} RTK GNSS point(s) from {os.path.basename(a.job)}")
-    if a.out:
-        write_pnezd(a.out, [(p["id"], p["n"], p["e"], p["z"], p.get("code", "")) for p in pts])
-        print(f"wrote {a.out}")
-
-
 def cmd_read_msg(a):
     from . import io as spio
     _utf8()
@@ -932,55 +911,6 @@ def cmd_siteprep(a):
     for k in ("dxf", "spots_csv", "pdf", "json"):
         if paths.get(k):
             print(f"wrote {paths[k]}")
-
-
-def cmd_fieldqa(a):
-    from . import fieldqa
-    _utf8()
-    sm, paths = fieldqa.run_fieldqa(
-        a.inputs,
-        out_dir=a.out,
-        control_path=a.control,
-        fxl_path=a.fxl,
-        bs_tol_mm=a.bs_tol_mm,
-        mta_tol_mm=a.mta_tol_mm,
-        dup_tol=a.dup_tol,
-        build_dxf=a.build_dxf,
-        name=a.name,
-        title=a.title,
-    )
-    print(
-        f"fieldqa ({sm['n_shots']} shots): BS fails {sm['bs_fails']}, MTA fails {sm['mta_fails']}, "
-        f"HT flags {sm['target_height_flags']}, dup IDs {sm['dup_id_count']}, "
-        f"unknown codes {sm['unknown_code_count']} -> {sm['status']}"
-    )
-    for k in ("pdf", "xlsx", "dxf", "json"):
-        if paths.get(k):
-            print(f"wrote {paths[k]}")
-    if sm["status"] != "PASS" and not a.no_fail_exit:
-        sys.exit(2)
-
-
-def cmd_audit_tbc(a):
-    from . import audit_tbc
-    _utf8()
-    sm, paths = audit_tbc.run_audit_tbc(
-        a.reports,
-        out_dir=a.out,
-        ctrl_tol_mm=a.ctrl_tol_mm,
-        rms_tol_m=a.rms_tol_m,
-        min_ratio=a.min_ratio,
-        cal_tol_mm=a.cal_tol_mm,
-        name=a.name,
-        title=a.title,
-    )
-    print(
-        f"audit-tbc ({sm['n_reports']} reports): FAILs {sm['total_fails']}, WARNs {sm['total_warnings']} -> {sm['status']}"
-    )
-    for k in ("pdf", "xlsx", "json"):
-        print(f"wrote {paths[k]}")
-    if sm["status"] == "FAIL" and not a.no_fail_exit:
-        sys.exit(2)
 
 
 def cmd_conformance(a):
@@ -1424,20 +1354,6 @@ def main(argv=None):
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--name", help="output file stem")
 
-    sp = sub.add_parser("jxl2csv", help="export Trimble Access .jxl job points to PNEZD CSV")
-    sp.set_defaults(fn=cmd_jxl2csv)
-    sp.add_argument("jxl", help="Trimble Access .jxl file")
-    sp.add_argument("--out", help="output CSV path (default: <jxl>.csv)")
-
-    sp = sub.add_parser("job-inspect", help="decode Trimble Access binary .job RTK GNSS points to PNEZD CSV")
-    sp.set_defaults(fn=cmd_job_inspect)
-    sp.add_argument("job", help="Trimble Access .job file")
-    sp.add_argument("--crs", default="EPSG:3157", help="projected CRS (default EPSG:3157)")
-    sp.add_argument("--shift-n", type=float, default=0.0, help="site calibration dN, m")
-    sp.add_argument("--shift-e", type=float, default=0.0, help="site calibration dE, m")
-    sp.add_argument("--shift-z", type=float, default=0.0, help="site calibration dZ, m")
-    sp.add_argument("--out", help="optional output CSV path")
-
     sp = sub.add_parser("read-msg", help="read Outlook .msg email metadata/body and optionally extract attachments")
     sp.set_defaults(fn=cmd_read_msg)
     sp.add_argument("msg", help="Outlook .msg file")
@@ -1575,32 +1491,6 @@ def main(argv=None):
     sp.add_argument("--weed-z", type=float, help="optional vertical grade-break tolerance for weeding, m")
     sp.add_argument("--break-crossings", action="store_true", help="split crossing breaklines at 2D intersections")
     sp.add_argument("--spike-dz", type=float, help="vertical jump threshold to flag elevation spikes, m (default 5.0)")
-    sp.add_argument("--title")
-    sp.add_argument("--out", required=True, help="output folder")
-    sp.add_argument("--name", help="output file stem")
-
-    sp = sub.add_parser("fieldqa", help="TS setup/backsight/MTA residual, duplicate-point & .fxl feature-code QA -> 11x17 PDF, XLSX, JSON, optional DXF")
-    sp.set_defaults(fn=cmd_fieldqa)
-    sp.add_argument("inputs", nargs="+", help="1+ Trimble .jxl or survey CSV files")
-    sp.add_argument("--control", help="optional control point CSV (P,N,E,Z[,D])")
-    sp.add_argument("--fxl", help="optional Trimble .fxl feature library (or code,name,type,layer CSV)")
-    sp.add_argument("--bs-tol-mm", type=float, default=5.0, help="backsight residual tolerance, mm (default 5.0)")
-    sp.add_argument("--mta-tol-mm", type=float, default=5.0, help="mean-angle repeat spread tolerance, mm (default 5.0)")
-    sp.add_argument("--dup-tol", type=float, default=0.02, help="2D near-duplicate search radius, m (default 0.02)")
-    sp.add_argument("--build-dxf", action="store_true", help="also generate layered 3D linework DXF from coded shots")
-    sp.add_argument("--no-fail-exit", action="store_true", help="exit 0 even when QA flags are found")
-    sp.add_argument("--title")
-    sp.add_argument("--out", required=True, help="output folder")
-    sp.add_argument("--name", help="output file stem")
-
-    sp = sub.add_parser("audit-tbc", help="auto-detect & audit TBC HTML/PDF reports (Network Adj, Baselines, Loops, Earthwork, etc.) -> 11x17 QC PDF, XLSX, JSON")
-    sp.set_defaults(fn=cmd_audit_tbc)
-    sp.add_argument("reports", nargs="+", help="1+ TBC HTML or PDF reports")
-    sp.add_argument("--ctrl-tol-mm", type=float, default=10.0, help="control coordinate delta warning threshold, mm (default 10)")
-    sp.add_argument("--rms-tol-m", type=float, default=0.025, help="baseline RMS warning threshold, m (default 0.025)")
-    sp.add_argument("--min-ratio", type=float, default=3.0, help="baseline minimum ratio threshold (default 3.0)")
-    sp.add_argument("--cal-tol-mm", type=float, default=20.0, help="site calibration max residual tolerance, mm (default 20)")
-    sp.add_argument("--no-fail-exit", action="store_true", help="exit 0 even when FAIL findings exist")
     sp.add_argument("--title")
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--name", help="output file stem")
