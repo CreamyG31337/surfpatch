@@ -31,6 +31,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["surfpatch"]
+package-data = { surfpatch = ["web/*.html"] }
 
 [tool.uv.sources]
 rxlkit = { path = "../rxlkit", editable = true }

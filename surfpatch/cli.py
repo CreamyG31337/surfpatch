@@ -350,6 +350,19 @@ def cmd_volreport(a):
               f"max {kind} {r['max_' + kind]:.2f}  net {kind} {r['net']:.1f}{extra}")
 
 
+def cmd_review3d(a):
+    from . import review3d
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    out, lifts, issues = review3d.run(a.config, a.out)
+    for l in lifts:
+        print(f"{l['name']}: fill {l['fill']:.1f} cut {l['cut']:.1f} m3")
+    for q in issues:
+        if q["sev"] == 2:
+            print(f"  look: {q['kind']}, sta {q['sta']:.1f} off {q['off']:+.1f}: {q['text']}")
+    print(f"{len(issues)} spots listed\nwrote {out} ({out.stat().st_size / 1e6:.1f} MB)")
+
+
 def cmd_multilift(a):
     from . import multilift
     if hasattr(sys.stdout, "reconfigure"):
@@ -1169,6 +1182,11 @@ def main(argv=None):
     sp.add_argument("--title")
     sp.add_argument("--out", required=True, help="output folder")
     sp.add_argument("--name", help="output file stem")
+
+    sp = sub.add_parser("review3d", help="one interactive 3D page of every fill lift in volreport job files, with automatic checks")
+    sp.set_defaults(fn=cmd_review3d)
+    sp.add_argument("config", help="JSON config (see surfpatch.review3d)")
+    sp.add_argument("--out", required=True, help="output .html")
 
     sp = sub.add_parser("multilift", help="11x17 multi-lift stacked volume report PDF + schedule CSV")
     sp.set_defaults(fn=cmd_multilift)
