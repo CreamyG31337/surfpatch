@@ -359,7 +359,7 @@ def cmd_review3d(a):
         print(f"{l['name']}: fill {l['fill']:.1f} cut {l['cut']:.1f} m3")
     for q in issues:
         if q["sev"] == 2:
-            print(f"  look: {q['kind']}, sta {q['sta']:.1f} off {q['off']:+.1f}: {q['text']}")
+            print(f"  look: {[l for l in lifts if not l['concrete']][q['lift']]['name']}, {q['kind']}, sta {q['sta']:.1f} off {q['off']:+.1f}: {q['text']}")
     print(f"{len(issues)} spots listed\nwrote {out} ({out.stat().st_size / 1e6:.1f} MB)")
 
 

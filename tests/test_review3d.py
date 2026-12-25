@@ -58,6 +58,33 @@ def test_planted_mistakes_are_found_and_volumes_match(job, tmp_path):
     assert not [q for q in issues if q["lift"] == 0]                      # nothing invented on the clean lift
 
 
+def test_multilift_stack_with_concrete(job, tmp_path):
+    """The same two lifts as a multilift config, the first one concrete: same volumes, and only the fill is listed."""
+    from surfpatch import volreport
+    from rxlkit.landxml import Surface, write_surfaces
+    base = str(tmp_path)
+    j = volreport.load_job(tmp_path / "job.json")
+    c = Corridor.load(str(tmp_path / "cl.rxl"))
+    from surfpatch.fielddata import FieldData
+    lifts = []
+    for k, r in enumerate(j["reports"]):
+        Pb, Fb, Pt, Ft, b = volreport._build_report_surfaces(r, j, c, FieldData(j["field"], 2026, base_dir=base))
+        for n, P, F in (("b", Pb, Fb), ("t", Pt, Ft)):
+            write_surfaces(tmp_path / f"{k}{n}.xml", [Surface(f"{k}{n}", P, F)])
+        from surfpatch import io
+        io.write_dxf_polylines(tmp_path / f"{k}.dxf", [b[:, :2]])
+        lifts.append({"name": f"L{k}", "date": "Nov 5", "surface": str(tmp_path / f"{k}t.xml"), "bottom": str(tmp_path / f"{k}b.xml"), "boundary": str(tmp_path / f"{k}.dxf")})
+    (tmp_path / "stack.json").write_text(json.dumps({"alignment": str(tmp_path / "cl.rxl"), "lifts": lifts}), "utf-8")
+    cfg = {"title": "T", "jobs": [{"multilift": "stack.json", "year": 2026, "field": j["field"], "sources": {"L1": [[103, "TOP2"]]}}], "concrete": ["L0"], "order": ["L0", "L1"]}
+    (tmp_path / "m.json").write_text(json.dumps(cfg), "utf-8")
+    out, got, issues = review3d.run(tmp_path / "m.json", tmp_path / "m.html")
+    assert got[0]["fill"] == pytest.approx(24.0, abs=0.02) and got[1]["when"] == "Nov 5" and len(got[1]["used"]) == 33
+    assert {q["lift"] for q in issues} == {0}                             # the only listed lift, counted from the page's own list
+    assert [q["kind"] for q in issues].count("Gap below this lift") == 1
+    data = json.loads(re.search(r"const DATA=(.*?);</script>", out.read_text("utf-8"), re.S).group(1))
+    assert [q["name"] for q in data["lifts"]] == ["L1"] and [q["label"] for q in data["design"]] == ["L0"]
+
+
 def test_page_is_one_safe_file(job, tmp_path):
     assert cli.main(["review3d", str(job), "--out", str(tmp_path / "p.html")]) in (0, None)
     s = (tmp_path / "p.html").read_text("utf-8")

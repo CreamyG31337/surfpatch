@@ -8,6 +8,11 @@ Config (JSON, paths relative to it):
   title, subtitle     page heading
   alignment           .rxl (default: the first job's)
   jobs                [{"file": "sdb_volreport.json", "reports": [names, default all]}, ...] in placement order
+                      or {"multilift": "stack.json", "field": {volreport's field section}, "sources": {lift name: [[day, code], ...]}}
+                      for the lifts of a `multilift` config (each needs its own bottom and boundary)
+  concrete            report names drawn grey as concrete, not listed as fill lifts
+  order               report names in placement order (default: as listed)
+  lines               [{"label", "dxf", "margin": 3}] 3D polylines near the fill, such as ducts
   overrides           {report name: {"title", "when" (text), "note"}}
   design              [{"from", "to", "label", "shape": "box", "w", "h", "top", "cx"} | {"shape": "circles", "d", "x", "z"}], heights from the
                       alignment profile, swept along it
@@ -174,16 +179,20 @@ def find_issues(lifts, corridor, lim, ground=None):
         a[ins], b[ins] = l["st"](e[ins], n[ins]), l["sb"](e[ins], n[ins])
         zt[w], zb[w] = a.reshape(EE[w].shape), b.reshape(EE[w].shape)
         d = zt - zb
+        if l["concrete"]:
+            k = np.isfinite(zt)
+            run[k], src[k] = np.fmax(zt[k], zb[k]), i
+            continue
         for m in _clusters(d < -lim["cut"], cell, lim["min_area"]):
             v = -d[m].sum() * cell * cell
-            add(i, "Top below bottom", 2 if v > 0.2 or -d[m].min() > 0.15 else 1, f"Top is up to {-d[m].min():.2f} m below the bottom over {m.sum() * cell * cell:.1f} m². {v:.2f} m³ shows as cut. Usually the top surface running under a trench wall, past the last shot.", m, z=zt, vol=v)
+            add(i, "Top below bottom", 2 if v > 0.2 or -d[m].min() > 0.15 else 1, f"Top is up to {-d[m].min():.2f} m below the bottom over {m.sum() * cell * cell:.1f} m². {v:.2f} m³ shows as cut. Either it was dug or graded down there, or a surface is off, often where the top runs under a trench wall past the last shot.", m, z=zt, vol=v)
         gap = np.where(np.isfinite(run) & np.isfinite(zb), zb - run, np.nan)
         for sgn, kind in ((-1, "Starts inside earlier fill"), (1, "Gap below this lift")):
             for m in _clusters(sgn * gap > lim["overlap"], cell, lim["min_area"]):
                 v = abs(gap[m].sum()) * cell * cell
                 prev = lifts[int(np.bincount(src[m].astype(int)).argmax())]["title"]
                 if sgn < 0:
-                    t = f"Bottom is up to {-gap[m].min():.2f} m below what was already there ({prev}) over {m.sum() * cell * cell:.1f} m². {v:.2f} m³ is counted twice, unless it was dug out again."
+                    t = f"Bottom is up to {-gap[m].min():.2f} m below what was already there ({prev}) over {m.sum() * cell * cell:.1f} m². {v:.2f} m³ is counted twice, unless it was dug or graded down first."
                 else:
                     t = f"Bottom is up to {gap[m].max():.2f} m above the last reported top ({prev}) over {m.sum() * cell * cell:.1f} m². {v:.2f} m³ in between is in no report shown here."
                 add(i, kind, 2 if v > 0.3 else 1, t, m, z=zb, vol=v)
@@ -211,13 +220,14 @@ def find_issues(lifts, corridor, lim, ground=None):
     if ground is not None:
         k = np.isfinite(run)
         g = np.full(EE.shape, np.nan); g[k] = ground(EE[k], NN[k])
-        last = lifts[-1]
-        m0 = src == len(lifts) - 1
+        ilast = max(i for i, l in enumerate(lifts) if not l["concrete"])
+        last = lifts[ilast]
+        m0 = src == ilast
         med = float(np.nanmedian((g - run)[m0])) if np.isfinite((g - run)[m0]).any() else 0.0
         for m in _clusters(m0 & (np.abs(g - run - med) > lim["drone"]), cell, max(lim["min_area"], 1.0)):
             t = (g - run - med)[m]
             t = t[np.argmax(np.abs(t))]
-            add(len(lifts) - 1, "Drone disagrees", 1, f"The drone is {abs(t):.2f} m {'above' if t > 0 else 'below'} {last['title']} over {m.sum() * cell * cell:.1f} m² (after its usual {med:+.2f} m difference). Could be something parked on it, water or later work.", m, z=run)
+            add(ilast, "Drone disagrees", 1, f"The drone is {abs(t):.2f} m {'above' if t > 0 else 'below'} {last['title']} over {m.sum() * cell * cell:.1f} m² (after its usual {med:+.2f} m difference). Could be something parked on it, water or later work.", m, z=run)
     out.sort(key=lambda q: (-q["sev"], -q["vol"], q["lift"], q["sta"]))          # biggest first
     return out
 
@@ -319,12 +329,28 @@ def drone_ground(cfg, base, corridor, s0, s1, off, cache_dir):
         (lambda E, N: RegularGridInterpolator((yc, xc), Zf, bounds_error=False, fill_value=np.nan)(np.c_[np.ravel(N), np.ravel(E)]))
 
 
+def _from_multilift(entry, base):
+    """A `multilift` config as a volreport job, so its lifts go through the same loader."""
+    path = volreport._resolve_path(entry["multilift"], base, "jobs.multilift")
+    m = json.loads(Path(path).read_text("utf-8-sig"))
+    src, reports = entry.get("sources") or {}, []
+    for q in m["lifts"]:
+        if not (q.get("bottom") and q.get("boundary")):
+            raise ValueError(f"{q['name']}: needs its own bottom and boundary in {path}")
+        reports.append({"name": q["name"], "kind": "surf2surf", "bottom_xml": q["bottom"], "top_xml": q["surface"], "boundary_dxf": q["boundary"],
+                        "top_desc": q.get("top_desc", ""), "bottom_desc": q.get("bottom_desc", ""), "when": q.get("date", ""), "sources": {"top": src.get(q["name"], [])},
+                        **({"deduction": entry["deductions"][q["name"]]} if q["name"] in (entry.get("deductions") or {}) else {})})
+    return {"_base": str(Path(path).parent), "alignment": m["alignment"], "year": entry.get("year", datetime.date.today().year), "field": entry.get("field"), "reports": reports}
+
+
 def load_lifts(cfg, base):
     """Every report in the config, built by volreport's own loader."""
     lifts, corridor = [], None
     for entry in cfg["jobs"]:
-        job = volreport.load_job(volreport._resolve_path(entry["file"], base, "jobs.file"))
+        job = _from_multilift(entry, base) if entry.get("multilift") else volreport.load_job(volreport._resolve_path(entry["file"], base, "jobs.file"))
         c = Corridor.load(volreport._resolve_path(job["alignment"], job["_base"], "alignment"))
+        if corridor is not None and not cfg.get("alignment") and (abs(corridor.alignment.start - c.alignment.start) > 1e-6 or np.hypot(*(np.ravel(corridor.alignment.at(corridor.alignment.start)[:2]) - np.ravel(c.alignment.at(c.alignment.start)[:2]))) > 0.01):
+            raise ValueError(f"{entry.get('file') or entry['multilift']}: is on a different alignment from the others. Set \"alignment\" in the review config to choose one")
         corridor = corridor or (Corridor.load(volreport._resolve_path(cfg["alignment"], base, "alignment")) if cfg.get("alignment") else c)
         year = int(job.get("year", datetime.date.today().year))
         field = fielddata.FieldData(job["field"], year, base_dir=job["_base"]) if job.get("field") else None
@@ -347,12 +373,17 @@ def load_lifts(cfg, base):
             rest = foot.difference(P.buffer(0.02))
             big = max(getattr(rest, "geoms", [rest]), key=lambda g: g.area) if not rest.is_empty else None
             lifts.append(dict(
-                name=name, title=o.get("title", name), note=o.get("note", ""), when=o.get("when") or (" and ".join(fielddata.nice_date(d) for d in days[-2:]) if days else ""),
+                name=name, concrete=name in (cfg.get("concrete") or []), title=o.get("title", name), note=o.get("note", ""), when=o.get("when") or r.get("when") or (" and ".join(fielddata.nice_date(d) for d in days[-2:]) if days else ""),
                 bottom=fielddata.readable(r.get("bottom_desc", ""), year), top=fielddata.readable(r.get("top_desc", ""), year),
                 fill=float(iso.fill), cut=float(iso.cut), area=float(iso.area_compared), max=float(iso.max_fill), ded=ded and float(ded[0]), ded_text=ded and ded[2],
                 s0=float(s.min()), s1=float(s.max()), Pb=Pb, Fb=Fb, Pt=Pt, Ft=Ft, bnd=np.asarray(bnd, float)[:, :2], st=st, sb=compare.Sampler(Pb, Fb),
                 shots=(names, codes, pts, on), used=pts[on], used_names=[q for q, k in zip(names, on) if k],
                 uncounted=float(rest.area), unc_at=(big.representative_point().x, big.representative_point().y) if big is not None else None))
+    if cfg.get("order"):
+        rank = {n: i for i, n in enumerate(cfg["order"])}
+        if set(rank) != {l["name"] for l in lifts}:
+            raise ValueError(f"order: must list every report once, differs on {sorted(set(rank) ^ {l['name'] for l in lifts})}")
+        lifts.sort(key=lambda l: rank[l["name"]])
     return lifts, corridor
 
 
@@ -381,25 +412,34 @@ def page(cfg, base, cache_dir):
     s0, s1 = min(l["s0"] for l in lifts), max(l["s1"] for l in lifts)
     ground, sampler = drone_ground(cfg["ground"], base, corridor, s0, s1, off, cache_dir) if cfg.get("ground") else (None, None)
     issues = find_issues(lifts, corridor, {**CHECKS, **(cfg.get("checks") or {})}, sampler)
-    L = []
-    for l in lifts:
+    L, D, at = [], [], {}
+    for i, l in enumerate(lifts):
         V, F = lift_mesh(l["Pb"], l["Fb"], l["Pt"], l["Ft"], l["bnd"], off)
         T = V[F]
         a = 0.5 * np.abs((T[:, 1, 0] - T[:, 0, 0]) * (T[:, 2, 1] - T[:, 0, 1]) - (T[:, 2, 0] - T[:, 0, 0]) * (T[:, 1, 1] - T[:, 0, 1]))
         net = float((a * (T[:, :, 2] - T[:, :, 3]).mean(axis=1)).sum())
         if abs(net - (l["fill"] - l["cut"])) > 0.02 + 0.001 * l["fill"]:
             raise ValueError(f"{l['name']}: the drawn solid is {net:.2f} m3, the report {l['fill'] - l['cut']:.2f}")
+        if l["concrete"]:
+            P = np.vstack([V[:, :3], V[:, [0, 1, 3]]])
+            W = walls(l["bnd"], l["st"], l["sb"], off)
+            ok = np.isfinite(W[:-1]).all(axis=1) & np.isfinite(W[1:]).all(axis=1)
+            q = np.flatnonzero(ok) * 2 + len(P)
+            P = np.vstack([P, np.nan_to_num(W[:, [0, 1, 2, 0, 1, 3]]).reshape(-1, 3)])
+            D.append(dict(label=l["title"], v=_b64(P, "<f4"), f=_b64(np.vstack([F, F[:, ::-1] + len(V), np.c_[q + 1, q + 3, q + 2], np.c_[q + 1, q + 2, q]]), "<u4")))
+            continue
+        at[i] = len(L)
         tp, te = edges(l["Pt"], l["Ft"], off)
         names, codes, pts, on = l["shots"]
         L.append(dict({k: l[k] for k in ("name", "title", "note", "when", "bottom", "top", "fill", "cut", "area", "max", "ded", "ded_text", "s0", "s1", "uncounted")},
                       v=_b64(V, "<f4"), f=_b64(F, "<u4"), w=_b64(walls(l["bnd"], l["st"], l["sb"], off), "<f4"),
                       tp=_b64(tp, "<f4"), tf=_b64(l["Ft"], "<u4"), te=_b64(te, "<u4"),
                       shots=[[n, c, *(round(float(q), 3) for q in (p[1] - off[0], p[0] - off[1], p[2] - off[2])), int(k)] for n, c, p, k in zip(names, codes, pts, on)]))
-    S = with_corners(al, np.arange(np.floor(s0) - 2, s1 + 2, 0.5))
+    S = with_corners(al, np.unique(np.clip(np.arange(np.floor(s0) - 2, s1 + 2, 0.5), al.start, al.end)))
     n, e = zip(*(al.point(float(s), np.array([0.0, 1.0])) for s in S))
     n, e = np.array(n), np.array(e)
-    line = np.c_[S, e[:, 0] - off[0], n[:, 0] - off[1], e[:, 1] - e[:, 0], n[:, 1] - n[:, 0], [float(corridor.profile.elevation(s)) - off[2] if corridor.profile else 0 for s in S]]
-    D = []
+    mid = float(np.median(np.concatenate([l["Pt"][:, 2] for l in lifts]))) - off[2]
+    line = np.c_[S, e[:, 0] - off[0], n[:, 0] - off[1], e[:, 1] - e[:, 0], n[:, 1] - n[:, 0], [float(corridor.profile.elevation(s)) - off[2] if corridor.profile else mid for s in S]]
     for d in cfg.get("design") or []:
         P, F = sweep(d, corridor, off)
         D.append(dict(label=d["label"], v=_b64(P, "<f4"), f=_b64(F, "<u4")))
@@ -407,10 +447,22 @@ def page(cfg, base, cache_dir):
         ring = io.read_boundary(volreport._resolve_path(d["footprint_dxf"], base, "footprint_dxf"))
         P, F = block(ring, float(d["bottom"]), float(d["top"]), off)
         D.append(dict(label=d["label"], v=_b64(P, "<f4"), f=_b64(F, "<u4")))
+    X = []
+    for d in cfg.get("lines") or []:
+        m = float(d.get("margin", 3))
+        zone = shapely.box(*(allb.min(axis=0) - m), *(allb.max(axis=0) + m))
+        seg = []
+        for _, P in io.read_polylines_3d(volreport._resolve_path(d["dxf"], base, "lines.dxf")):
+            a, b = P[:-1], P[1:]
+            k = shapely.contains_xy(zone, a[:, 1], a[:, 0]) & shapely.contains_xy(zone, b[:, 1], b[:, 0]) & (a[:, 2] != 0) & (b[:, 2] != 0)
+            seg.append(np.stack([a[k], b[k]], axis=1))
+        X.append(dict(label=d["label"], v=_b64(np.concatenate(seg).reshape(-1, 3)[:, [1, 0, 2]] - off, "<f4")))
+    half = max(7.0, float(np.ceil(max(np.abs(al.station_offset(l["bnd"][:, 1], l["bnd"][:, 0])[1]).max() for l in lifts) + 1)))
     for q in issues:
+        q["lift"] = at[q["lift"]]
         q["e"], q["n"], q["z"] = q["e"] - off[0], q["n"] - off[1], (q["z"] - off[2] if q["z"] is not None else None)
     data = dict(title=cfg.get("title", "Fill review"), subtitle=cfg.get("subtitle", ""), about=cfg.get("about", []), off=[float(x) for x in off], lifts=L, line=np.round(line, 4).tolist(),
-                design=D, ground=ground, issues=issues, limits={**CHECKS, **(cfg.get("checks") or {})}, built=datetime.date.today().isoformat(), crs=cfg.get("crs", ""))
+                design=D, lines=X, half=half, ground=ground, issues=issues, limits={**CHECKS, **(cfg.get("checks") or {})}, built=datetime.date.today().isoformat(), crs=cfg.get("crs", ""))
     s = (WEB / "review3d.html").read_text("utf-8")
     for k, v in (("@@TITLE@@", _esc(data["title"])), ("@@DATA@@", json.dumps(data, separators=(",", ":"), allow_nan=False).replace("<", "\\u003c"))):
         if s.count(k) < 1:
