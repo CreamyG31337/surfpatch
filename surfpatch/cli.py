@@ -339,15 +339,52 @@ def cmd_volreport(a):
     from . import volreport
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    results = volreport.run(a.job, names=a.names or None, out_dir=a.out, overwrite=a.overwrite)
+    from .fillhistory import FillCheckError
+    try:
+        results = volreport.run(a.job, names=a.names or None, out_dir=a.out, overwrite=a.overwrite, check_only=a.check)
+    except FillCheckError as e:
+        sys.exit(str(e))
+    if a.check and not results:
+        print("nothing to compare: no fill reports, or no fill_history folder in site.toml")
     for r in results:
-        extra = f"  [{r['deduction_text']}]" if r["deduction_text"] else ""
-        if r.get("inside_footprint") is not None:
-            extra += f"  inside footprint {r['inside_footprint']:.1f} / outside {r['outside_footprint']:.1f}"
-        kind = r.get("mode", "fill")
-        print(f"{r['name']}: fill {r['fill']:.1f}  cut {r['cut']:.1f}  "
-              f"area {r['area_compared']:.1f}/{r['area_boundary']:.1f} m2  "
-              f"max {kind} {r['max_' + kind]:.2f}  net {kind} {r['net']:.1f}{extra}")
+        if not a.check:
+            _print_volreport(r)
+        for q in r.get("checks") or r.get("issues") or []:
+            print(f"  check: {volreport.fmt_sta(q['sta'])}, {abs(q['off']):.1f} m {'right' if q['off'] > 0 else 'left'}, {q['kind'].lower()}: {q['text']}")
+        for n in r.get("notes") or []:
+            print(f"  note: {n}")
+        if "compared" in r and (r.get("saved") or r["compared"] or a.check):
+            print(f"  {r['name']}: compared with {', '.join(r['compared']) or 'nothing, no lift was reported here before'}")
+
+
+def _print_volreport(r):
+    extra = f"  [{r['deduction_text']}]" if r["deduction_text"] else ""
+    if r.get("inside_footprint") is not None:
+        extra += f"  inside footprint {r['inside_footprint']:.1f} / outside {r['outside_footprint']:.1f}"
+    kind = r.get("mode", "fill")
+    print(f"{r['name']}: fill {r['fill']:.1f}  cut {r['cut']:.1f}  "
+          f"area {r['area_compared']:.1f}/{r['area_boundary']:.1f} m2  "
+          f"max {kind} {r['max_' + kind]:.2f}  net {kind} {r['net']:.1f}{extra}")
+
+
+def cmd_fillhistory(a):
+    from . import fillhistory, volreport
+    where = a.dir or fillhistory.folder({"_base": os.getcwd()})
+    if not where:
+        sys.exit("no fill_history folder in site.toml; give one with --dir")
+    if a.action != "list" and not a.item:
+        sys.exit(f"{a.action} needs a " + ("review3d config" if a.action == "add" else "lift name"))
+    if a.action == "add":
+        print(f"saved {len(fillhistory.add_config(where, a.item))} lifts to {where}")
+    elif a.action == "remove":
+        fillhistory.remove(where, a.item)
+        print(f"{a.item} moved to {os.path.join(where, 'SUPERSEDED')}")
+    else:
+        lifts, bad = fillhistory.read(where)
+        for l in lifts:
+            print(f"{l['name']}{'  (concrete)' if l['concrete'] else ''}  {l['poly'].area:.1f} m2")
+        for b in bad:
+            print(f"  note: {b}")
 
 
 def cmd_review3d(a):
@@ -1050,6 +1087,12 @@ def main(argv=None):
     sp.add_argument("names", nargs="*", help="report names to build (default: all in job)")
     sp.add_argument("--out", help="output folder (overrides out_dir in job JSON)")
     sp.add_argument("--overwrite", action="store_true", help="replace report PDFs that already exist")
+    sp.add_argument("--check", action="store_true", help="only compare with the lifts placed before, write nothing")
+    sp = sub.add_parser("fillhistory", help="the reported fill lifts that volreport compares new ones with")
+    sp.set_defaults(fn=cmd_fillhistory)
+    sp.add_argument("action", choices=["list", "add", "remove"])
+    sp.add_argument("item", nargs="?", help="add: a review3d config; remove: a lift name")
+    sp.add_argument("--dir", help="history folder (default: fill_history in site.toml)")
 
     def cmd_lazcheck(args):
         from . import lazcheck

@@ -833,11 +833,14 @@ def build_report(job, rep, corridor, out_dir, field=None, ortho_loader=None, sur
     }
 
 
-def run(job_path_or_dict, names=None, out_dir=None, overwrite=False):
+def run(job_path_or_dict, names=None, out_dir=None, overwrite=False, check_only=False):
     """Run all reports (or those named in `names`) from a volume-report job JSON/dict.
 
     Existing report PDFs are never replaced unless `overwrite`: the job's `out_dir` is often the folder of reports
     already sent, so a trial run goes to `out_dir=` somewhere else. Checked for all reports before any is built.
+    With a fill history (see surfpatch.fillhistory) every fill report is first compared with the lifts placed before it, and
+    FillCheckError stops all of them when fill is counted twice or left out; the lifts are saved when `out_dir` is not given.
+    `check_only` does the comparison and writes nothing.
     Returns a list of per-report result dicts.
     """
     job = load_job(job_path_or_dict)
@@ -855,7 +858,7 @@ def run(job_path_or_dict, names=None, out_dir=None, overwrite=False):
     target_dir = str(out_dir) if out_dir is not None else _resolve_path(job.get("out_dir", "."), base_dir, "out_dir")
     existing = [r["name"] for r in todo
                 if os.path.exists(os.path.join(target_dir, f"{r['name']} Volume Report.pdf"))]
-    if existing and not overwrite:
+    if existing and not overwrite and not check_only:
         raise FileExistsError(f"{len(existing)} report PDF(s) already in {target_dir}: {existing}. "
                               "Use --overwrite (overwrite=True) to replace them, or --out to write elsewhere.")
 
@@ -866,9 +869,50 @@ def run(job_path_or_dict, names=None, out_dir=None, overwrite=False):
 
     ortho_loader = _make_ortho_loader(job, corridor)
     surface_cache = {}
+    checks, where = _check_fill(job, todo, corridor, field, year, surface_cache)
+    if check_only:
+        return [{"name": n, **c} for n, c in checks.items()]
     results = []
     for rep in todo:
         res = build_report(job, rep, corridor, target_dir, field=field,
                            ortho_loader=ortho_loader, surface_cache=surface_cache, report_map=report_map)
+        c = checks.get(rep["name"], {})
+        res.update(checks=c.get("issues", []), compared=c.get("compared", []), notes=c.get("notes", []), saved=None)
+        if c and where and out_dir is None and not c["twin"]:
+            from . import fillhistory
+            try:
+                res["saved"] = str(fillhistory.save(where, c["lift"], fill=round(res["fill"], 3), cut=round(res["cut"], 3), net=round(res["net"], 3), accept=rep.get("accept") or {}, pdf=str(res["pdf"])))
+            except OSError as e:                      # the PDF is out already: say so, don't fail
+                res["notes"] = res["notes"] + [f"NOT saved to the fill history, so the next lift will not be compared with it: {e}"]
         results.append(res)
     return results
+
+
+def _check_fill(job, todo, corridor, field, year, surface_cache):
+    """Compare each fill report with the lifts placed before it: ({name: {issues, compared, notes, twin, lift}}, history folder)."""
+    from . import fillhistory, review3d
+    where = fillhistory.folder(job)
+    if not where:
+        return {}, None
+    out, stop, earlier = {}, [], []
+    for rep in todo:
+        if report_mode(rep, job) != "fill":
+            continue
+        name = rep["name"]
+        S = surface_cache[name] = surface_cache.get(name) or _build_report_surfaces(rep, job, corridor, field)
+        full = review3d.load_lift(rep, year, field, corridor, S, corridor, concrete=bool(rep.get("concrete")))
+        new = {**full, **{k: v for k, v in fillhistory.lift(name, *S, concrete=rep.get("concrete"), placed=rep.get("placed")).items() if k not in ("used", "used_names", "uncounted", "unc_at")}}
+        hist, notes = fillhistory.read(where, new["poly"])
+        hist = [l for l in hist if l["name"] not in {e["name"] for e in earlier}] + earlier         # this job's own version wins
+        issues, compared, twin = fillhistory.check(new, sorted(hist, key=fillhistory.order), corridor, job.get("checks"))
+        if twin:
+            notes = notes + [f"same area and top as {twin}, so it was treated as that lift and is not saved again"]
+        out[name] = dict(issues=issues, compared=compared, notes=notes, twin=twin, lift=new)
+        stop += [(name, q) for q in fillhistory.stops(issues, rep.get("accept"))]
+        earlier.append(new)
+    if stop:
+        words = "\n".join(f"  {n}, {fmt_sta(q['sta'])}, {abs(q['off']):.1f} m {'right' if q['off'] > 0 else 'left'}: {q['text']}" for n, q in stop)
+        keys = " and ".join(sorted({f'"{fillhistory.STOPS[q["kind"]]}"' for _, q in stop}))
+        raise fillhistory.FillCheckError(f"no PDF written, the fill does not fit what was reported before:\n{words}\nFix the surface or boundary. If it is right on site, "
+                                         f"add \"accept\" to the report entry in the job file with {keys} and the reason.")
+    return out, where

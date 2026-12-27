@@ -19,6 +19,7 @@ Config (JSON, paths relative to it):
   blocks              [{"label", "footprint_dxf", "bottom", "top"}] concrete with vertical sides (vaults), elevations
   ground              {"laz", "ortho", "date", "half_width": 12, "cell": 0.5, "pixel": 0.08} drone ground with its photo
   checks              limits, see CHECKS
+  history_names       {report name here: name it was issued under}, for `fillhistory add`
 """
 import base64
 import datetime
@@ -148,8 +149,8 @@ def spikes(P, limit, reach=6.0):
     return out
 
 
-def find_issues(lifts, corridor, lim, ground=None):
-    """Spots a reviewer should look at. Each: lift index, kind, severity (2 look first, 1 look, 0 for information), text, position."""
+def find_issues(lifts, corridor, lim, ground=None, only=None):
+    """Spots a reviewer should look at (`only`: list them for these lift numbers, the rest just count as already placed). Each: lift index, kind, severity (2 look first, 1 look, 0 for information), text, position."""
     out, cell = [], lim["cell"]
     lo = np.floor(np.min([l["bnd"].min(axis=0) for l in lifts], axis=0)) - 1
     hi = np.ceil(np.max([l["bnd"].max(axis=0) for l in lifts], axis=0)) + 1
@@ -158,7 +159,7 @@ def find_issues(lifts, corridor, lim, ground=None):
     EE, NN = np.meshgrid(E, N)
     run, src = np.full(EE.shape, np.nan), np.full(EE.shape, -1)            # highest top reported so far, and which lift it is
 
-    def add(i, kind, sev, text, m=None, at=None, z=None, size=None, vol=0.0):
+    def add(i, kind, sev, text, m=None, at=None, z=None, size=None, vol=0.0, prev=None):
         if at is None:
             j, k = np.nonzero(m)
             c = np.argmin((j - j.mean()) ** 2 + (k - k.mean()) ** 2)       # a cell of the patch, not a hole in the middle of it
@@ -166,7 +167,7 @@ def find_issues(lifts, corridor, lim, ground=None):
             z = float(z[j[c], k[c]]) if z is not None else None
             size = float(np.hypot(np.ptp(j), np.ptp(k)) * cell)
         s, o = corridor.alignment.station_offset(np.array([at[1]]), np.array([at[0]]))
-        out.append(dict(lift=i, kind=kind, sev=sev, text=text, e=float(at[0]), n=float(at[1]), z=z, sta=float(s[0]), off=float(o[0]), size=size or 2.0, vol=float(vol)))
+        out.append(dict(lift=i, kind=kind, sev=sev, text=text, e=float(at[0]), n=float(at[1]), z=z, sta=float(s[0]), off=float(o[0]), size=size or 2.0, vol=float(vol), prev=prev))
 
     for i, l in enumerate(lifts):
         x0, y0 = ((l["bnd"].min(axis=0) - lo) / cell).astype(int) - 1
@@ -179,7 +180,7 @@ def find_issues(lifts, corridor, lim, ground=None):
         a[ins], b[ins] = l["st"](e[ins], n[ins]), l["sb"](e[ins], n[ins])
         zt[w], zb[w] = a.reshape(EE[w].shape), b.reshape(EE[w].shape)
         d = zt - zb
-        if l["concrete"]:
+        if l["concrete"] or (only is not None and i not in only):
             k = np.isfinite(zt)
             run[k], src[k] = np.fmax(zt[k], zb[k]), i
             continue
@@ -190,12 +191,13 @@ def find_issues(lifts, corridor, lim, ground=None):
         for sgn, kind in ((-1, "Starts inside earlier fill"), (1, "Gap below this lift")):
             for m in _clusters(sgn * gap > lim["overlap"], cell, lim["min_area"]):
                 v = abs(gap[m].sum()) * cell * cell
-                prev = lifts[int(np.bincount(src[m].astype(int)).argmax())]["title"]
+                ip = int(np.bincount(src[m].astype(int)).argmax())
+                prev = lifts[ip]["title"]
                 if sgn < 0:
                     t = f"Bottom is up to {-gap[m].min():.2f} m below what was already there ({prev}) over {m.sum() * cell * cell:.1f} m². {v:.2f} m³ is counted twice, unless it was dug or graded down first."
                 else:
                     t = f"Bottom is up to {gap[m].max():.2f} m above the last reported top ({prev}) over {m.sum() * cell * cell:.1f} m². {v:.2f} m³ in between is in no report shown here."
-                add(i, kind, 2 if v > 0.3 else 1, t, m, z=zb, vol=v)
+                add(i, kind, 2 if v > 0.3 else 1, t, m, z=zb, vol=v, prev=ip)
         if len(l["used"]):
             dist = cKDTree(l["used"][:, [1, 0]]).query(np.c_[EE[w].ravel(), NN[w].ravel()])[0].reshape(EE[w].shape)
             far = np.zeros(EE.shape, bool); far[w] = np.isfinite(d[w]) & (dist > lim["far_shot"])
@@ -343,6 +345,33 @@ def _from_multilift(entry, base):
     return {"_base": str(Path(path).parent), "alignment": m["alignment"], "year": entry.get("year", datetime.date.today().year), "field": entry.get("field"), "reports": reports}
 
 
+def load_lift(r, year, field, corridor, surfaces, ded_corridor, o=None, concrete=False):
+    """One report's surfaces with the shots behind its top, as the checks and the page want it."""
+    o = o or {}
+    name = r["name"]
+    Pb, Fb, Pt, Ft, bnd = surfaces
+    iso = isopach.isopach((Pb, Fb), (Pt, Ft), polygon=bnd)
+    ded = volreport.deduction_volume(r["deduction"], ded_corridor) if r.get("deduction") else None
+    src = (r.get("sources") or {}).get("top") or []
+    days = sorted({fielddata.parse_day(d, year)[0] for d, _ in src})
+    s = corridor.alignment.station_offset(bnd[:, 1], bnd[:, 0])[0]
+    names, codes, pts, want = top_shots(field, src, corridor, s.min(), s.max())
+    st = compare.Sampler(Pt, Ft)
+    on = want & np.isfinite(st(pts[:, 1], pts[:, 0])) if len(pts) else want
+    on = on & (compare.inside(shapely.get_coordinates(shapely.Polygon(bnd[:, :2]).buffer(1.0).exterior), pts[:, 1], pts[:, 0])) if len(pts) else on
+    foot = shapely.unary_union(shapely.polygons(Pt[Ft][:, :, [1, 0]]))
+    P = shapely.Polygon(bnd[:, :2]); P = P if P.is_valid else P.buffer(0)
+    rest = foot.difference(P.buffer(0.02))
+    big = max(getattr(rest, "geoms", [rest]), key=lambda g: g.area) if not rest.is_empty else None
+    return dict(
+        name=name, concrete=concrete, title=o.get("title", name), note=o.get("note", ""), when=o.get("when") or r.get("when") or (" and ".join(fielddata.nice_date(d) for d in days[-2:]) if days else ""),
+        bottom=fielddata.readable(r.get("bottom_desc", ""), year), top=fielddata.readable(r.get("top_desc", ""), year),
+        fill=float(iso.fill), cut=float(iso.cut), area=float(iso.area_compared), max=float(iso.max_fill), ded=ded and float(ded[0]), ded_text=ded and ded[2],
+        s0=float(s.min()), s1=float(s.max()), Pb=Pb, Fb=Fb, Pt=Pt, Ft=Ft, bnd=np.asarray(bnd, float)[:, :2], st=st, sb=compare.Sampler(Pb, Fb),
+        shots=(names, codes, pts, on), used=pts[on], used_names=[q for q, k in zip(names, on) if k],
+        uncounted=float(rest.area), unc_at=(big.representative_point().x, big.representative_point().y) if big is not None else None)
+
+
 def load_lifts(cfg, base):
     """Every report in the config, built by volreport's own loader."""
     lifts, corridor = [], None
@@ -357,28 +386,8 @@ def load_lifts(cfg, base):
         by = {r["name"]: r for r in job["reports"]}
         for name in entry.get("reports") or list(by):
             r = by[name]
-            Pb, Fb, Pt, Ft, bnd = volreport._build_report_surfaces(r, job, c, field)
-            iso = isopach.isopach((Pb, Fb), (Pt, Ft), polygon=bnd)
-            ded = volreport.deduction_volume(r["deduction"], c) if r.get("deduction") else None
-            src = (r.get("sources") or {}).get("top") or []
-            o = (cfg.get("overrides") or {}).get(name, {})
-            days = sorted({fielddata.parse_day(d, year)[0] for d, _ in src})
-            s = corridor.alignment.station_offset(bnd[:, 1], bnd[:, 0])[0]
-            names, codes, pts, want = top_shots(field, src, corridor, s.min(), s.max())
-            st = compare.Sampler(Pt, Ft)
-            on = want & np.isfinite(st(pts[:, 1], pts[:, 0])) if len(pts) else want
-            on = on & (compare.inside(shapely.get_coordinates(shapely.Polygon(bnd[:, :2]).buffer(1.0).exterior), pts[:, 1], pts[:, 0])) if len(pts) else on
-            foot = shapely.unary_union(shapely.polygons(Pt[Ft][:, :, [1, 0]]))
-            P = shapely.Polygon(bnd[:, :2]); P = P if P.is_valid else P.buffer(0)
-            rest = foot.difference(P.buffer(0.02))
-            big = max(getattr(rest, "geoms", [rest]), key=lambda g: g.area) if not rest.is_empty else None
-            lifts.append(dict(
-                name=name, concrete=name in (cfg.get("concrete") or []), title=o.get("title", name), note=o.get("note", ""), when=o.get("when") or r.get("when") or (" and ".join(fielddata.nice_date(d) for d in days[-2:]) if days else ""),
-                bottom=fielddata.readable(r.get("bottom_desc", ""), year), top=fielddata.readable(r.get("top_desc", ""), year),
-                fill=float(iso.fill), cut=float(iso.cut), area=float(iso.area_compared), max=float(iso.max_fill), ded=ded and float(ded[0]), ded_text=ded and ded[2],
-                s0=float(s.min()), s1=float(s.max()), Pb=Pb, Fb=Fb, Pt=Pt, Ft=Ft, bnd=np.asarray(bnd, float)[:, :2], st=st, sb=compare.Sampler(Pb, Fb),
-                shots=(names, codes, pts, on), used=pts[on], used_names=[q for q, k in zip(names, on) if k],
-                uncounted=float(rest.area), unc_at=(big.representative_point().x, big.representative_point().y) if big is not None else None))
+            lifts.append(load_lift(r, year, field, corridor, volreport._build_report_surfaces(r, job, c, field), c,
+                                   (cfg.get("overrides") or {}).get(name), name in (cfg.get("concrete") or [])))
     if cfg.get("order"):
         rank = {n: i for i, n in enumerate(cfg["order"])}
         if set(rank) != {l["name"] for l in lifts}:

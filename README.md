@@ -28,7 +28,7 @@ python -m surfpatch todxf    SURF.xml [...]                                     
 python -m surfpatch rebuild-source EXPORT.xml OUT.xml [--bbox EMIN NMIN EMAX NMAX]
 python -m surfpatch mtx-to-xyz GRID.MTX [OUT.xyz]                               HYPACK .MTX bathymetry -> E N Z .xyz
 python -m surfpatch cfmap    CONFIG.json SCAN.csv|.laz [...] --out DIR [--name STEM] [--engine section]
-python -m surfpatch volreport JOB.json [NAME...] [--out DIR] [--overwrite]        3-page TIN-to-TIN volume report PDFs
+python -m surfpatch volreport JOB.json [NAME...] [--out DIR] [--overwrite] [--check]  3-page TIN-to-TIN volume report PDFs
                                                     (existing PDFs are kept unless --overwrite)
 python -m surfpatch multilift CONFIG.json --out DIR [--name STEM]                 11x17 multi-lift stacked volume report PDF + CSV
 python -m surfpatch review3d CONFIG.json --out page.html                          one interactive 3D page of the lifts in volreport job files,
@@ -331,6 +331,13 @@ Relative paths resolve against the JSON file's directory. `page_size` is `"lette
 - `kind = "depression"`: constrained TIN of `bottom_csv` with rings from `boundary_dxf` vs `top_csv` + rim ring (or lid of the rim ring alone when `top_csv` is omitted).
 - `kind = "surf2surf"`: plain Delaunay TINs from `bottom_specs`/`top_specs` (or `bottom_csv`/`top_csv` or `bottom_xml`/`top_xml`), clipped to `boundary_dxf` or the overlap of both convex hulls inside `stations`.
 - `base`: `"self"`, or a preference-ordered list of `{"report": name}`, `{"depression": stem}`, `{"field": [day, code]}`, or `{"xml": path}`.
+- **Fill history** (optional): with `fill_history = "FOLDER"` in `site.toml` (or in the job file; `null` turns it off), each
+  issued fill report saves its bottom, top and boundary there, and each new one is first compared with the lifts placed
+  before it. More than 0.3 m³ counted twice, or left out between it and the lift below, stops the run before any PDF. If that
+  is right on site, give the reason in the report entry: `"accept": {"double": "...", "gap": "..."}`. Cut, shots that stand
+  out and spots far from a shot are only listed. `--check` compares without writing; runs with `--out` don't save.
+  `"concrete": true` marks a lift that is concrete, `"placed": "26-322"` its day if the name doesn't start with it.
+  `python -m surfpatch fillhistory list|add REVIEW3D.json|remove NAME` looks after the folder.
 - `section_station` (optional): a station, or a list of stations, e.g. `[13.0, 28.0]`. Each one gets its own
   section page (A-A, B-B, ...) and its own line on the plan. By default there is one section, at the top-surface
   shot line nearest mid-report that is nearly all fill. Set it when that lands on the edge of a structure, or to
